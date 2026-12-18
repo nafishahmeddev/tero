@@ -51,14 +51,8 @@ pub enum Class {
     /// tiles), its glyph in white.
     Solid(Tone),
     Tint(Tone),
-    /// A step's round mark in a step track: filled in the accent once
-    /// reached, a hairline ring while ahead.
-    StepMark {
-        reached: bool,
-    },
-    /// The joint between two steps: the accent once the step after it is
-    /// reached.
-    StepJoint {
+    /// One step's pill in first run's progress: the accent once reached.
+    Progress {
         reached: bool,
     },
     /// One segment of a meter: the tone's colour when lit, a quiet well
@@ -232,18 +226,7 @@ impl Catalog for Theme {
                 border: border::rounded(radius::TILE),
                 ..Style::default()
             },
-            Class::StepMark { reached: true } => Style {
-                background: bg(c.accent.solid),
-                text_color: Some(c.accent.on_solid),
-                border: border::rounded(radius::FULL),
-                ..Style::default()
-            },
-            Class::StepMark { reached: false } => Style {
-                text_color: Some(c.text_muted),
-                border: border::rounded(radius::FULL).color(c.border).width(1),
-                ..Style::default()
-            },
-            Class::StepJoint { reached } => Style {
+            Class::Progress { reached } => Style {
                 background: bg(if *reached { c.accent.solid } else { c.border }),
                 border: border::rounded(radius::FULL),
                 ..Style::default()

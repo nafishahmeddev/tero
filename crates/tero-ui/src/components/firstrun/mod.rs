@@ -174,18 +174,26 @@ fn shortcut_card<'a, M: 'a>(shortcuts: Vec<(Vec<&'a str>, &'a str)>) -> Element<
     list_card(container(keys).padding(tokens::space::MD)).into()
 }
 
-/// Short pills, one per step: lit up to the one on screen.
-fn pills<'a, M: 'a>(steps: &[&str], stage: Stage) -> Element<'a, M> {
-    row((0..steps.len()).map(|i| {
-        let lit = stage.of(i) != Mark::Ahead;
+/// Where the run of steps stands: short pills, one per step, lit up to
+/// the one on screen, and "Step 2 of 3 · Hosts" beside them.
+pub fn progress<'a, M: 'a>(steps: &[&str], stage: Stage) -> Element<'a, M> {
+    let pills = row((0..steps.len()).map(|i| {
         container(space())
             .width(tokens::firstrun::PILL_W)
             .height(tokens::firstrun::PILL_H)
-            .class(Class::StepJoint { reached: lit })
+            .class(Class::Progress {
+                reached: stage.of(i) != Mark::Ahead,
+            })
             .into()
     }))
-    .spacing(tokens::space::XS)
-    .into()
+    .spacing(tokens::space::XS);
+    let mut r = row![pills]
+        .spacing(tokens::space::MD)
+        .align_y(alignment::Vertical::Center);
+    if let Some(n) = stage.numbered() {
+        r = r.push(typography::small(where_words(steps, n)));
+    }
+    r.into()
 }
 
 /// "Step 2 of 3 · Hosts".
@@ -205,13 +213,7 @@ pub fn screen<'a, M: Clone + 'a>(
         .width(Length::Fill);
     let solo = s.solo();
     let top: Element<'a, M> = match s.stage.numbered() {
-        Some(n) => row![
-            pills(s.steps, s.stage),
-            typography::small(where_words(s.steps, n)),
-        ]
-        .spacing(tokens::space::MD)
-        .align_y(alignment::Vertical::Center)
-        .into(),
+        Some(_) => progress(s.steps, s.stage),
         None => logo(tokens::size::LOGO_SIDEBAR),
     };
     let mut col = column![top, head(s.title, s.line, solo),].spacing(tokens::firstrun::SECTION);

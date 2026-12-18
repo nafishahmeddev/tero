@@ -1,64 +1,12 @@
-//! First-run parts: a step track, a meter, a notice, a choice row, a feature line and a
+//! First-run parts: a meter, a notice, a choice row, a feature line and a
 //! shortcut line. The steps themselves are in [`super::onboarding`].
 use super::keycaps;
 use super::typography::{self, Type};
 use crate::style::container::Class;
 use crate::style::text::Class as TextClass;
-use crate::{Element, Glyph, Icon, Tone, fonts, tokens};
+use crate::{Element, Glyph, Icon, Tone, tokens};
 use iced::widget::{checkbox, column, container, row, space, text};
 use iced::{Length, alignment};
-
-/// Where a run of steps stands: `labels` in order, `current` the one on
-/// screen. Steps before it show a tick, it and the ones before are joined
-/// in the accent, the rest wait in a hairline ring.
-pub fn step_track<'a, M: 'a>(labels: &[&'a str], current: usize) -> Element<'a, M> {
-    let mut track = row![]
-        .spacing(tokens::space::SM)
-        .align_y(alignment::Vertical::Center);
-    for (i, label) in labels.iter().enumerate() {
-        if i > 0 {
-            track = track.push(
-                container(space())
-                    .width(Length::Fill)
-                    .height(tokens::size::STEP_JOINT)
-                    .class(Class::StepJoint {
-                        reached: i <= current,
-                    }),
-            );
-        }
-        let reached = i <= current;
-        let mark: Element<'a, M> = if i < current {
-            Icon::Check.view(tokens::icon::SM, TextClass::Inherit)
-        } else {
-            text((i + 1).to_string())
-                .size(tokens::text::CAPTION)
-                .font(fonts::UI_SEMIBOLD)
-                .into()
-        };
-        let name = typography::fit(
-            *label,
-            Type::SMALL_LABEL,
-            if i == current {
-                TextClass::Primary
-            } else if reached {
-                TextClass::Secondary
-            } else {
-                TextClass::Muted
-            },
-        );
-        track = track.push(
-            row![
-                container(mark)
-                    .center(tokens::size::STEP_MARK)
-                    .class(Class::StepMark { reached }),
-                name,
-            ]
-            .spacing(tokens::space::SM)
-            .align_y(alignment::Vertical::Center),
-        );
-    }
-    track.width(Length::Fill).into()
-}
 
 /// A meter of `of` segments with `lit` of them in `tone`, and its words
 /// beside it (a password's strength).

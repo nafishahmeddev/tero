@@ -3,13 +3,13 @@
 //! states. `--onboarding-sheet` draws the same states as whole windows.
 use crate::Message;
 use iced::widget::{column, container, row, space};
-use tero_ui::components::firstrun::Step;
+use tero_ui::components::firstrun::{self, Step};
 use tero_ui::components::onboarding::{
     BringHosts, CreateSafe, Found, LookAndFeel, Meter, Ready, STEPS, Welcome,
 };
 use tero_ui::components::{
-    TextField, ThemeSwatch, choice_row, notice, segment_meter, segmented, step_track, stepper,
-    swatch_grid, typography,
+    TextField, ThemeSwatch, choice_row, notice, segment_meter, segmented, stepper, swatch_grid,
+    typography,
 };
 use tero_ui::theme::{TerminalStyle, schemes};
 use tero_ui::{Element, Glyph, Icon, Theme, Tone, fonts, tokens};
@@ -251,7 +251,7 @@ fn section<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Element
 
 pub fn page(theme: &Theme) -> Element<'static, Message> {
     let tracks = column((0..3).map(|i| {
-        container(step_track(&STEPS, i))
+        container(firstrun::progress(&STEPS, firstrun::Stage::At(i)))
             .width(tokens::layout::MODAL_WIDTH)
             .into()
     }))
@@ -311,7 +311,7 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
         cards = cards.push(
             column![
                 typography::caption(name),
-                tero_ui::components::firstrun::scene::scene(
+                firstrun::scene::scene(
                     step.scene,
                     tokens::firstrun::SCENE_W,
                     tokens::firstrun::SCENE_H,

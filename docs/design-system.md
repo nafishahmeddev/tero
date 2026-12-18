@@ -17,6 +17,29 @@ colours.
    used only inside a component (a hairline gap, a badge's inset).
 4. **Soft, not round.** Corners are rounded enough to feel friendly and
    stay concentric when nested.
+5. **Product-true, never generic.** Every screen passes the checklist in
+   "No generic look" below before it ships.
+
+## No generic look (a standing rule for every screen)
+
+A screen must look made for Tero, not like a template. Check each item
+on the rendered screen, in Night and Day, before it ships. If one fails,
+fix the design; do not ship it as a known gap.
+
+| Never | Instead |
+| --- | --- |
+| Gradients, glows, blurs, shadows used as decoration | Flat surfaces from the theme; depth from surface steps and hairlines |
+| Sparkle or magic-wand icons, emoji | Lucide icons that name what the control does |
+| A second accent or purple-ish tints | Sapphire alone says "act here"; tones only for status |
+| Blobs, floating shapes, outlines that mean nothing | Only shapes that are Tero's own parts |
+| Stock-style illustration | Pictures drawn from Tero's real UI: session cards with a real prompt, host rows, the lock, at true type and proportion |
+| Everything rounded or a pill | The radius scale in Shape; pills only for counts and progress |
+| Pill badges sprinkled for emphasis | A badge only for a state the person needs to know |
+| Everything centred | Text and forms aligned left on a column; centring only for a lone tile or empty state |
+| Filler copy: "unlock the power of", "seamless", "supercharge", "effortless" | Short, plain, specific words that say what happens |
+| Made-up numbers or metrics | Only numbers that are true for the person's data |
+| Mixed icon weights or sizes | One stroke weight per slot size (Icons) |
+| Blurry or half-pixel lines | One-pixel hairlines on the pixel grid |
 
 ## Colour
 
@@ -299,33 +322,44 @@ opens with a 140 ms fade and a scale from 0.97.
 
 ## First run
 
-A first start (no safe file, nothing to move from before safes) shows
-one centred card over the plain window (`components::setup`:
-`setup_screen`, `setup_card`; the steps in `components::onboarding`).
-The card is `SETUP_WIDTH` (540) wide with an XL inset, Class::Modal, and
-scrolls inside the window at the minimum size (`centered_fit`). The top
-band moves the window as the title bar does.
+A first start (no safe file, nothing to move from before safes) fills
+the window with two halves (`components::firstrun::screen`): the step at
+the left, in a `firstrun::COLUMN` (440) column centred in its half and
+scrolling when the window is short (`centered_fit`); at the right, on a
+Panel, a picture of what the step makes (`firstrun::scene`), drawn from
+what was typed. The top band moves the window as the title bar does. A
+locked safe uses the same halves (`firstrun::split`) with the safe's
+picture. Reasons: docs/design/onboarding.md.
 
-| Step | Card | Main button |
-|---|---|---|
-| Welcome | logo, three feature lines | Get started |
-| Safe | track 1 of 3; name, password with meter, again, remember, acknowledgement | Create safe (Back to Welcome) |
-| Hosts | track 2; hosts and keys found in the ssh folder, each a `choice_row` | Add N hosts and M keys, or Skip |
-| Look | track 3; theme segments, six scheme swatches, text size | Continue |
-| Ready | success tile, four shortcuts from the keymap | Open Tero |
+| Step | Left | Picture | Main button |
+|---|---|---|---|
+| Welcome | logo, title (HERO, 30), three feature lines | three session cards, the front one at a prompt | Get started (Lg) |
+| Safe | progress 1 of 3; name, password with meter, again, remember, acknowledgement | the safe, with the typed name | Create safe (Back to Welcome) |
+| Hosts | progress 2; hosts and keys found in the ssh folder, each a `choice_row` | the hosts picked, ticked; `~/.ssh` and "No hosts to bring in" when none | Add N hosts and M keys, or Skip |
+| Look | progress 3; theme segments, six scheme swatches, text size | a Night and a Day terminal | Continue |
+| Ready | logo, title (HERO), four shortcuts from the keymap | the session connected, with a success tick | Open Tero (Lg) |
 
+- Titles: HERO (30) on Welcome and Ready, DISPLAY (26) on the steps,
+  UI_BOLD; one body line under each, TITLE_GAP (8) apart; parts
+  SECTION (24) apart.
+- Progress (`firstrun::progress`): one PILL_W × PILL_H pill per step,
+  lit in the accent up to the current one, and "Step 2 of 3 · Hosts".
+- Buttons: Back at the left, the main button at the right, under the
+  last field; Welcome and Ready have one Lg button.
 - Forward only once the safe exists: Hosts and Look have no Back.
 - Return presses the main button when it is enabled; Esc and the app's
-  shortcuts do nothing; Tab goes round the card.
+  shortcuts do nothing; Tab goes round the step.
 - Password meter (`segment_meter`, four segments): empty is neutral,
   too short or guessable is Danger (1), Fair is Warning (2), Good and
   Strong are Success (3, 4). The rule lives in `tero_core::password`
   and is the same in Settings › Safes › Set password.
 - Caps Lock shows as a warning note under the password field.
-- Parts: `step_track` (`StepMark`, `StepJoint`), `segment_meter`
-  (`MeterSegment`), `notice` (`Notice(Tone)`), `choice_row`,
-  `feature_line`, `shortcut_line`, `TextField::reveal` and `::note`,
-  `check_maybe` (a disabled box keeps its tick). Gallery: "First run".
+- Pictures follow "No generic look": theme colours only, one hairline
+  (`firstrun::HAIRLINE`), true type, no decoration.
+- Parts: `firstrun::{Step, screen, split, head, progress, scene}`,
+  `segment_meter` (`MeterSegment`), `notice` (`Notice(Tone)`),
+  `choice_row`, `feature_line`, `shortcut_line`, `TextField::reveal` and
+  `::note`, `check_maybe`. Gallery: "First run".
 - Reasons and sources: docs/research/onboarding.md.
 
 ## Motion

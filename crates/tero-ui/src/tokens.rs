@@ -433,10 +433,6 @@ pub mod size {
     pub const LOGO_SIDEBAR: f32 = 28.0;
     /// The mark that opens the first-run welcome: an empty state's tile.
     pub const LOGO_SETUP: f32 = TILE_LG;
-    /// A step's round mark in a step track.
-    pub const STEP_MARK: f32 = TILE_XS;
-    /// The line joining two steps.
-    pub const STEP_JOINT: f32 = ROUTE_LINE;
     /// A meter's segments (password strength): the progress bar's weight.
     pub const METER: f32 = STEP_BAR;
     /// The bottom row of a host card (tags or details), so every card in
