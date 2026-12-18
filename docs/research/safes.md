@@ -93,8 +93,11 @@ SFTP after the switch.
 
 The hosts used to live in a plain `vault.json`. On the first start with
 no safes, its contents become the "Personal" safe; the new file is read
-back and compared before the old one is renamed to
-`vault.json.migrated` (kept, not deleted). A toast says so. The old
+back and compared, then the plain file is erased (overwritten with
+zeros, flushed, deleted). A toast says so. Version 0.1.0 kept the plain
+file as `vault.json.migrated`; on start, once a safe file exists, such
+copies are erased the same way. On an SSD or a copy-on-write file system
+the old blocks may survive until the drive reuses them. The old
 `TERO_VAULT` variable is still read, as `TERO_SAFE` is.
 
 ## Planned

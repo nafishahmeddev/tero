@@ -6,6 +6,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Moving the plain hosts file from before safes into a safe no longer keeps a plain copy (`vault.json.migrated`). The file is erased once the new safe reads back the same. On start, Tero also erases plain copies left by 0.1.0, but only when a safe file exists.
+
 ## [0.1.0] - 2026-12-18
 
 The first public version.

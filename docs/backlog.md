@@ -6,6 +6,8 @@ the running app. Priority: H (daily use), M (often), L (now and then).
 
 ## Safes (the encrypted store of hosts, keys and snippets)
 
+- [ ] M Keep the connection log inside each safe, so host addresses are not in a plain file.
+
 - [x] H Several safes (Personal, Work), each its own encrypted file;
       switcher at the top of the sidebar; open a safe from a file so it
       can live in a synced folder or a git repository.

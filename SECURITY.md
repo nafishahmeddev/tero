@@ -56,6 +56,12 @@ The full design is in [docs/research/safes.md](docs/research/safes.md).
 - **Saved secrets:** passwords and key passphrases are saved in the
   system keychain, never in plain files.
 
+### What is not encrypted
+
+- `settings.json`: preferences and the list of safes (names and file paths).
+- `history.json`: the connection log (host label, user, address and times). It holds no passwords or keys.
+- `known_hosts`: server addresses and their public keys, as in OpenSSH.
+
 ### What Tero does not protect against
 
 - Malware running as your user. It can read the keychain entries Tero

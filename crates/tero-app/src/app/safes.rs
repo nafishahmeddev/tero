@@ -111,7 +111,7 @@ pub struct Opened {
     shelf: Shelf,
     /// Where the plain file from before safes was kept, when it was moved
     /// into a safe just now.
-    migrated: Option<PathBuf>,
+    migrated: bool,
     result: Result<(SafeFile, Safe), OpenError>,
 }
 
@@ -158,11 +158,16 @@ pub(super) fn open_blocking(
         Err(e) => {
             return Opened {
                 shelf,
-                migrated: None,
+                migrated: false,
                 result: Err(e.into()),
             };
         }
     };
+    match shelf.erase_plain_leftovers(home) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(files = n, "erased plain host files left by an older Tero"),
+        Err(e) => tracing::warn!("could not erase a plain host file left by an older Tero: {e:#}"),
+    }
     let id = id
         .or(shelf.current)
         .or_else(|| shelf.safes.first().map(|s| s.id));
@@ -199,7 +204,7 @@ pub(super) fn seal_first_safe(
     }
     Opened {
         shelf,
-        migrated: None,
+        migrated: false,
         result,
     }
 }
@@ -316,14 +321,11 @@ impl App {
             return self.begin_onboarding();
         }
         self.save_settings();
-        if let Some(kept) = o.migrated {
+        if o.migrated {
             self.toast(
                 Tone::Info,
                 "Your hosts are in the Personal safe",
-                format!(
-                    "It is encrypted now. The old file is kept beside it as {}.",
-                    kept.file_name().unwrap_or_default().to_string_lossy()
-                ),
+                "It is encrypted now, and the old plain file is erased.",
             );
         }
         match o.result {
@@ -560,7 +562,7 @@ impl App {
                 let result = shelf.unlock(&home, keys.as_ref(), id, &password, remember);
                 Opened {
                     shelf,
-                    migrated: None,
+                    migrated: false,
                     result,
                 }
             },
@@ -595,7 +597,7 @@ impl App {
                         }
                         Opened {
                             shelf,
-                            migrated: None,
+                            migrated: false,
                             result,
                         }
                     },

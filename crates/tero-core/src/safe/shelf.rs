@@ -216,15 +216,17 @@ impl Shelf {
     }
 
     /// The old plain file from before safes becomes "Personal" (once,
-    /// while there is no safe). Returns where the old file was kept. With
+    /// while there is no safe). The new safe is read back and compared
+    /// first; only then is the plain file erased ([`erase`]), so no copy
+    /// of the hosts is left unencrypted. Returns whether it migrated. With
     /// no safe and no old file nothing is made: that is a first start,
     /// and the first safe is made by the person, with its password.
-    pub fn migrate_legacy(&mut self, home: &Home, keys: &dyn KeyStore) -> Result<Option<PathBuf>> {
+    pub fn migrate_legacy(&mut self, home: &Home, keys: &dyn KeyStore) -> Result<bool> {
         if !self.safes.is_empty() {
-            return Ok(None);
+            return Ok(false);
         }
         let Some(legacy) = Safe::load_legacy(&home.legacy)? else {
-            return Ok(None);
+            return Ok(false);
         };
         let (open, safe) = self.create_with(home, keys, FIRST_SAFE, legacy, None)?;
         // Read it back before the old file is touched.
@@ -233,10 +235,39 @@ impl Shelf {
             return Err(anyhow!("the new safe did not read back the same"));
         }
         self.current = Some(open.id);
-        let kept = free_name(&home.legacy, "migrated");
-        std::fs::rename(&home.legacy, &kept)
-            .with_context(|| format!("keeping {}", home.legacy.display()))?;
-        Ok(Some(kept))
+        erase(&home.legacy).with_context(|| format!("erasing {}", home.legacy.display()))?;
+        Ok(true)
+    }
+
+    /// Erase the plain copies an older Tero kept beside the legacy file
+    /// after moving it into a safe (`vault.json.migrated`,
+    /// `vault-2.json.migrated`…). Only once a safe file exists, so the
+    /// hosts are never left without a copy. Returns how many were erased.
+    pub fn erase_plain_leftovers(&self, home: &Home) -> Result<usize> {
+        let has_safe = self
+            .safes
+            .iter()
+            .any(|entry| Self::path(home, entry).is_file());
+        if !has_safe {
+            return Ok(0);
+        }
+        let (Some(dir), Some(stem)) = (home.legacy.parent(), home.legacy.file_stem()) else {
+            return Ok(0);
+        };
+        let stem = stem.to_string_lossy();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Ok(0);
+        };
+        let mut erased = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if is_plain_leftover(&name, &stem) && entry.path().is_file() {
+                erase(&entry.path())?;
+                erased += 1;
+            }
+        }
+        Ok(erased)
     }
 
     /// A new, empty safe named `name`, open.
@@ -522,6 +553,43 @@ fn slug(name: &str) -> String {
 
 /// `path` if free, else with `.<tag>` / ` 2`, ` 3`… added before the
 /// extension until it is.
+/// `name` is a plain copy kept by migration: `<stem>[-n].<ext>.migrated`.
+fn is_plain_leftover(name: &str, stem: &str) -> bool {
+    let Some(rest) = name.strip_suffix(".migrated") else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(stem) else {
+        return false;
+    };
+    let rest = rest.split('.').next().unwrap_or_default();
+    rest.is_empty()
+        || rest
+            .strip_prefix('-')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Overwrite a plain file with zeros, flush it to disk, then delete it,
+/// so its contents do not stay readable in the old blocks of a hard disk.
+/// On an SSD or a copy-on-write file system (APFS, Btrfs) the old blocks
+/// may survive until the drive reuses them; the file is still gone from
+/// every folder and backup made after this.
+fn erase(path: &Path) -> Result<()> {
+    use std::io::Write;
+    let len = std::fs::metadata(path)?.len();
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let zeros = [0u8; 4096];
+    let mut left = len;
+    while left > 0 {
+        let n = left.min(zeros.len() as u64) as usize;
+        file.write_all(&zeros[..n])?;
+        left -= n as u64;
+    }
+    file.sync_all()?;
+    drop(file);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
 fn free_name(path: &Path, tag: &str) -> PathBuf {
     let with = |n: usize| {
         let mut name = path.file_stem().unwrap_or_default().to_os_string();
@@ -570,11 +638,14 @@ mod tests {
         let keys = MemoryKeys::default();
         let mut shelf = Shelf::default();
 
-        let kept = shelf.migrate_legacy(&h, &keys).unwrap().unwrap();
-        assert_eq!(kept, h.dir.join("vault.json.migrated"));
+        assert!(shelf.migrate_legacy(&h, &keys).unwrap());
+        assert!(!h.legacy.exists(), "the plain file is erased");
         assert!(
-            kept.exists() && !h.legacy.exists(),
-            "the old file is kept, renamed"
+            std::fs::read_dir(&h.dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().contains("vault")),
+            "no plain copy is left beside it"
         );
         assert_eq!(shelf.safes.len(), 1);
         assert_eq!(shelf.safes[0].name, FIRST_SAFE);
@@ -588,8 +659,60 @@ mod tests {
         let (_file, opened) = shelf.open(&h, &keys, id).unwrap();
         assert_eq!(opened, old);
         // Once there is a safe, nothing migrates again.
-        assert_eq!(shelf.migrate_legacy(&h, &keys).unwrap(), None);
+        assert!(!shelf.migrate_legacy(&h, &keys).unwrap());
         std::fs::remove_dir_all(&h.dir).ok();
+    }
+
+    #[test]
+    fn plain_copies_left_by_an_older_tero_are_erased_once_a_safe_exists() {
+        let h = home();
+        let keys = MemoryKeys::default();
+        let mut shelf = Shelf::default();
+        let old = h.dir.join("vault.json.migrated");
+        let older = h.dir.join("vault-2.json.migrated");
+        let unrelated = h.dir.join("vaulted.json.migrated");
+        for f in [&old, &older, &unrelated] {
+            std::fs::write(f, b"{\"hosts\":[]}").unwrap();
+        }
+        // No safe yet: the plain copies are the only copies, so they stay.
+        assert_eq!(shelf.erase_plain_leftovers(&h).unwrap(), 0);
+        assert!(old.exists() && older.exists());
+
+        shelf.create(&h, &keys, "Personal").unwrap();
+        assert_eq!(shelf.erase_plain_leftovers(&h).unwrap(), 2);
+        assert!(!old.exists() && !older.exists());
+        assert!(unrelated.exists(), "another file's name is not touched");
+        std::fs::remove_dir_all(&h.dir).ok();
+    }
+
+    #[test]
+    fn erasing_overwrites_before_it_deletes() {
+        let h = home();
+        let f = h.dir.join("plain.json");
+        std::fs::write(&f, b"secret host list").unwrap();
+        // A second handle sees the blocks the file had (on Unix the data
+        // stays reachable through it after the name is gone).
+        #[cfg(unix)]
+        let mut held = std::fs::File::open(&f).unwrap();
+        erase(&f).unwrap();
+        assert!(!f.exists());
+        #[cfg(unix)]
+        {
+            use std::io::Read;
+            let mut left = Vec::new();
+            held.read_to_end(&mut left).unwrap();
+            assert_eq!(left, vec![0u8; 16], "zeros, not the old contents");
+        }
+        std::fs::remove_dir_all(&h.dir).ok();
+    }
+
+    #[test]
+    fn a_leftover_name_is_the_legacy_name_with_migrated() {
+        assert!(is_plain_leftover("vault.json.migrated", "vault"));
+        assert!(is_plain_leftover("vault-3.json.migrated", "vault"));
+        assert!(!is_plain_leftover("vault.json", "vault"));
+        assert!(!is_plain_leftover("vaulted.json.migrated", "vault"));
+        assert!(!is_plain_leftover("vault-x.json.migrated", "vault"));
     }
 
     #[test]
@@ -597,7 +720,7 @@ mod tests {
         let h = home();
         let keys = MemoryKeys::default();
         let mut shelf = Shelf::default();
-        assert_eq!(shelf.migrate_legacy(&h, &keys).unwrap(), None);
+        assert!(!shelf.migrate_legacy(&h, &keys).unwrap());
         assert!(shelf.safes.is_empty() && shelf.current.is_none());
         assert!(!h.safes().exists(), "no file is made either");
         std::fs::remove_dir_all(&h.dir).ok();
