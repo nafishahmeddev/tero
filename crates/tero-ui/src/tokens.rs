@@ -107,6 +107,9 @@ pub mod text {
     pub const SWATCH_SAMPLE: f32 = 10.0;
     /// Line height of prose-like terminal samples, relative to their size.
     pub const PREVIEW_LINE_HEIGHT: f32 = 1.45;
+    /// A model's answer read as prose: a little looser than labels, so a
+    /// few sentences read easily in a narrow panel.
+    pub const PROSE_LINE: f32 = 1.45;
     /// Default line height of the live terminal, relative to its size.
     pub const TERMINAL_LINE_HEIGHT: f32 = 1.3;
 }
@@ -316,6 +319,12 @@ pub mod layout {
     pub const SETUP_LIST_HEIGHT: f32 = 256.0;
     /// Right-hand panels: session snippets/tunnels.
     pub const SIDE_PANEL_WIDTH: f32 = 300.0;
+    /// Tallest the text about to be sent gets before it scrolls: about
+    /// ten lines of small monospace, enough to judge what goes.
+    pub const SENT_PREVIEW_HEIGHT: f32 = 200.0;
+    /// From this width a suggested command puts its actions beside what
+    /// it does instead of under it: room for the note and three buttons.
+    pub const ANSWER_WIDE: f32 = 560.0;
     /// The label column of a dense field row (side panel).
     pub const FIELD_LABEL_WIDTH: f32 = 72.0;
     /// Right-hand detail panel on the hosts screen.
@@ -490,6 +499,8 @@ pub mod inset {
     /// A keycap in a shortcut list.
     pub const KEYCAP: [f32; 2] = [0.0, 7.0];
     pub const CHIP: [f32; 2] = [4.0, 8.0];
+    /// Around `code` and a masked secret inside running text.
+    pub const CODE_SPAN: [f32; 2] = [0.0, 4.0];
     pub const SEGMENT: [f32; 2] = [4.0, 12.0];
     /// Inside a swatch's rendered terminal.
     pub const SWATCH_PREVIEW: [f32; 2] = [8.0, 8.0];

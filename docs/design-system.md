@@ -362,6 +362,39 @@ picture. Reasons: docs/design/onboarding.md.
   `::note`, `check_maybe`. Gallery: "First run".
 - Reasons and sources: docs/research/onboarding.md.
 
+## AI answers
+
+Parts in `components/answer.rs`, shown on the gallery's AI page.
+The reasons are in research/ai-ui-patterns.md.
+
+- **Same parts as everything else.** Answers use cards, the sunken well,
+  the type scale and Lucide icons. No colour, glow, gradient or sparkle
+  marks AI. Sapphire stays the only accent.
+- **A suggested command** (`CommandAnswer`) shows:
+  - the line in the terminal font, in a sunken well, cut in the middle
+    when long;
+  - the model's one sentence;
+  - the risk badge from Tero's rules (amber "Changes the system", red
+    "Can't be undone"), with its reason.
+  - Actions: Edit, Copy, then **Put at prompt**, which types the command
+    without Enter. On a dangerous command it becomes "Put at prompt
+    anyway", in red.
+  - From 560 px wide (`ANSWER_WIDE`), the actions sit beside the text;
+    narrower, they sit under it.
+- **Ask** (`AskBar`) docks under the terminal. The answer opens above the
+  field, so the field never moves.
+- **Explain and Fix** are cards on the side panel's Answers page
+  (`AnswerCard`). They show:
+  - what was asked, the host, and the model;
+  - the answer, streaming, with Stop.
+- **What is sent** (`sent_text`) is the exact text in small monospace,
+  with each masked secret shown as a quiet "secret" chip. Long text
+  scrolls after 200 px.
+- **The title bar mark** says where text goes: `laptop`, `server` or
+  `cloud`.
+- **A host that never sends** shows its AI controls disabled, with the
+  reason as a tooltip.
+
 ## Motion
 
 `tokens::motion`: 120 ms for hover and press, 180 ms for panels and

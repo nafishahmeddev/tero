@@ -11,9 +11,10 @@ use tero_ui::components::{
 use tero_ui::style::container::Class as Box_;
 use tero_ui::{Element, Icon, Tone, tokens};
 
-const SECTIONS: [(Icon, &str); 6] = [
+const SECTIONS: [(Icon, &str); 7] = [
     (Icon::Settings, "General"),
     (Icon::Terminal, "Terminal"),
+    (Icon::Book, "AI"),
     (Icon::Palette, "Appearance"),
     (Icon::Command, "Shortcuts"),
     (Icon::Safe, "Safes"),
@@ -29,6 +30,28 @@ fn shown<'a>(
     subtitle: &'a str,
     body: Element<'a, Message>,
 ) -> Element<'a, Message> {
+    let under: Element<'a, Message> =
+        container(typography::body("The window, inert under the scrim"))
+            .padding(tokens::space::XL)
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .class(Box_::App)
+            .into();
+    container(over(under, selected, subtitle, body))
+        .width(window.width)
+        .height(window.height)
+        .class(Box_::Sunken)
+        .into()
+}
+
+/// The Settings dialog on section `selected`, over `under`, filling the
+/// space it is given.
+pub(crate) fn over<'a>(
+    under: Element<'a, Message>,
+    selected: usize,
+    subtitle: &'a str,
+    body: Element<'a, Message>,
+) -> Element<'a, Message> {
     let sections = SECTIONS
         .iter()
         .map(|&(icon, label)| DialogSection {
@@ -37,12 +60,7 @@ fn shown<'a>(
             on_press: Message::Noop,
         })
         .collect();
-    let under = container(typography::body("The window, inert under the scrim"))
-        .padding(tokens::space::XL)
-        .width(iced::Length::Fill)
-        .height(iced::Length::Fill)
-        .class(Box_::App);
-    container(dialog_layer(
+    dialog_layer(
         under,
         Some(large_dialog(
             "Settings",
@@ -53,11 +71,7 @@ fn shown<'a>(
             Message::Noop,
         )),
         Message::Noop,
-    ))
-    .width(window.width)
-    .height(window.height)
-    .class(Box_::Sunken)
-    .into()
+    )
 }
 
 fn general<'a>() -> Element<'a, Message> {
@@ -155,13 +169,13 @@ pub fn page() -> Element<'static, Message> {
         ),
         demo(
             "APPEARANCE: THE THEME",
-            shown(wide, 2, "How Tero itself looks", appearance())
+            shown(wide, 3, "How Tero itself looks", appearance())
         ),
         demo(
             "SHORTCUTS: KEYCAPS",
             shown(
                 wide,
-                3,
+                4,
                 "In the window, and in a terminal that has the keyboard",
                 shortcuts()
             )
@@ -170,7 +184,7 @@ pub fn page() -> Element<'static, Message> {
             "SAFES: THE ONE IN USE, ANOTHER, AND ADDING ONE",
             shown(
                 wide,
-                4,
+                5,
                 "Where your hosts, keys and snippets are kept",
                 safes()
             )

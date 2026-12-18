@@ -1,3 +1,4 @@
+pub mod ai;
 mod brand_study;
 mod components;
 mod connecting;
@@ -44,13 +45,14 @@ pub enum Page {
     Overlays,
     Feedback,
     Onboarding,
+    Ai,
 }
 
 impl Page {
     pub const SECTIONS: &'static [(&'static str, &'static [Page])] = &[
         (
             "PATTERNS",
-            &[Page::Overview, Page::Session, Page::Onboarding],
+            &[Page::Overview, Page::Session, Page::Onboarding, Page::Ai],
         ),
         (
             "FOUNDATIONS",
@@ -107,6 +109,7 @@ impl Page {
         Page::Overlays,
         Page::Feedback,
         Page::Onboarding,
+        Page::Ai,
     ];
 
     pub fn title(self) -> &'static str {
@@ -133,6 +136,7 @@ impl Page {
             Page::Dialog => "Settings dialog",
             Page::Overlays => "Overlays & surfaces",
             Page::Onboarding => "First run",
+            Page::Ai => "AI",
             Page::Feedback => "Feedback & dialogs",
         }
     }
@@ -161,6 +165,7 @@ impl Page {
             Page::Dialog => "dialog",
             Page::Overlays => "overlays",
             Page::Onboarding => "onboarding",
+            Page::Ai => "ai",
             Page::Feedback => "feedback",
         }
     }
@@ -174,7 +179,7 @@ impl Page {
             Page::Colors => Icon::Palette,
             Page::Typography => Icon::Book,
             Page::Spacing => Icon::Square,
-            Page::Icons => Icon::Sparkle,
+            Page::Icons => Icon::Palette,
             Page::Terminal => Icon::Terminal,
             Page::Buttons => Icon::Zap,
             Page::Inputs => Icon::Edit,
@@ -188,7 +193,8 @@ impl Page {
             Page::Forms => Icon::Edit,
             Page::Dialog => Icon::Settings,
             Page::Overlays => Icon::Square,
-            Page::Onboarding => Icon::Sparkle,
+            Page::Onboarding => Icon::Safe,
+            Page::Ai => Icon::Book,
             Page::Feedback => Icon::Bell,
         }
     }
@@ -254,6 +260,9 @@ impl Page {
             Page::Onboarding => {
                 "One card at a time over an empty window. Welcome, then three numbered steps (the safe and its password, hosts found on this Mac, the look), then a few keys to start with."
             }
+            Page::Ai => {
+                "Explain, Suggest a fix and Ask, drawn with the parts every other screen uses. Answers are text to read or a command to put at the prompt; Tero's own rules rate each command, and nothing runs by itself."
+            }
         }
     }
 }
@@ -282,6 +291,7 @@ pub fn view<'a>(g: &'a Gallery, theme: &Theme) -> Element<'a, Message> {
         Page::Dialog => dialog::page(),
         Page::Overlays => overlays::page(),
         Page::Onboarding => onboarding::page(theme),
+        Page::Ai => ai::page(theme),
         Page::Feedback => components::feedback(),
     };
     column![header(g.page), body]

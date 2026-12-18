@@ -199,29 +199,33 @@ asking".
 All the parts below go into `tero-ui` first, with a gallery page, and
 use tokens and theme roles only.
 
-### 1. Settings › AI (a new section after Terminal)
+### 1. Settings › AI (a new section after Terminal, icon `book-open`)
 
 | Row | Control | States |
 | --- | --- | --- |
 | **AI assistance** | Switch | Off (default): the rows below are hidden, and the description reads "Explain output, fix failed commands and ask for commands. Nothing runs without you." |
-| **Model** | `select` with On this Mac, Local server, Anthropic, OpenAI-compatible | On this Mac is disabled where it is unavailable. Its note gives the reason: "Needs a Mac with Apple Intelligence turned on" or "Not available on this system". |
+| **Provider** (group "Model") | `select` with On this Mac, Local server, Anthropic, OpenAI-compatible | On this Mac is disabled where it is unavailable. Its note gives the reason: "Needs a Mac with Apple Intelligence turned on" or "Not available on this system". |
 | **Server address** | Text field (Local server and OpenAI-compatible) | Placeholder `http://localhost:11434/v1`. It is checked as a URL, with an error under the field. |
 | **Model name** | Text field | Placeholder `llama3.2`. Required for every kind except On this Mac. |
 | **API key** | Secret field with reveal (cloud kinds) | Saved to the keychain when the field is left. A saved key shows as "Saved in Keychain", with a Remove button. |
-| **Test** | Button | Busy while it runs ("Testing…"), then "Works · 0.8 s to first word", or the error's wording. |
+| **Connection** | Test button | Busy while it runs ("Testing…"), then "Works · 0.8 s to first word", or the error's wording. |
 | **Show what's sent to cloud models** | Switch, on by default | Hidden for On this Mac. |
 | **Where your text goes** | Info line | "Stays on this Mac", "Goes to localhost:11434" or "Goes to Anthropic". |
 | **Sent so far** | Count and Clear | "14 requests from this safe" and "Clear record". |
 
 ### 2. The AI mark in the title bar
 
-While AI is on, a small `sparkles` icon sits beside the gear, with the
-tooltip "AI is on · On this Mac". Clicking it opens Settings › AI. While
-AI is off, there is no mark.
+While AI is on, a small mark sits beside the gear showing where text
+goes: `laptop` for On this Mac, `server` for a local server, `cloud` for a
+service. Its tooltip reads "AI is on · On this Mac". Clicking it opens
+Settings › AI. While AI is off, there is no mark. No sparkle or magic
+icon is used anywhere (design system, "No generic look"; patterns in
+docs/research/ai-ui-patterns.md).
 
 ### 3. Host editor › "AI" row
 
-The switch label is "Never send this host's output to AI". When it is
+The switch label is "Never send to AI", with the line "This host's
+output stays out of Explain, Suggest a fix and Ask." When it is
 on, the host's tile shows nothing extra, but every AI control in its
 sessions is off, with the reason given (see below).
 
@@ -229,17 +233,18 @@ sessions is off, with the reason given (see below).
 
 | Where | Item | Enabled when | Otherwise |
 | --- | --- | --- | --- |
-| Terminal context menu | **Explain** (`sparkles`) | Text is selected | Hidden with no selection |
-| Terminal context menu | **Suggest a fix** | Text is selected | Hidden |
-| Pane head | Chip: **"Command failed · Suggest a fix"** | Shell marks reported a non-zero exit for the last command. It clears when the next command starts. | Not shown |
+| Terminal context menu | **Explain** (`book-open`) | Text is selected | Hidden with no selection |
+| Terminal context menu | **Suggest a fix** (`square-terminal`) | Text is selected | Hidden |
+| Under the terminal, where "Session ended" shows | Line: **"Command failed · Exit n"**, then **Suggest a fix** and a dismiss × | Shell marks reported a non-zero exit for the last command. It clears when the next command starts. | Not shown |
 | Keyboard | **Ask** ⌘I (macOS), Ctrl+Shift+I (Windows and Linux) | A live session is in front | The shortcut does nothing; Settings › Shortcuts lists it |
 | All of the above, on a "Never send" host | Shown but disabled | | Tooltip: "This host is set to never send output to AI" |
 | All of the above, with AI off | Hidden | | |
 
 ### 5. The Ask bar
 
-It docks at the bottom of the pane, in the same place as the find bar,
-and replaces the find bar while open.
+It docks under the terminal, nearest the prompt the command lands at.
+Ask and the find bar never show together: opening one closes the other.
+The answer opens above the field, so the field keeps its place.
 
 - **Field:**
   - Placeholder: "Describe a command, e.g. what's using port 8080".
@@ -262,7 +267,7 @@ and replaces the find bar while open.
 
 ### 6. Explain and Fix cards (the side panel)
 
-They use a new side-panel page, **Assistant** (`sparkles`), beside Host,
+They use a new side-panel page, **Answers** (`book-open`), beside Host,
 Snippets and Look. It opens by itself when Explain or Fix starts.
 
 - **Header:**
@@ -309,11 +314,13 @@ Snippets and Look. It opens by itself when Explain or Fix starts.
 | sent.count | {n} requests from this safe |
 | sent.clear | Clear record |
 | mark.tooltip | AI is on · {provider} |
-| host.never | Never send this host's output to AI |
+| host.never | Never send to AI |
+| host.never.note | This host's output stays out of Explain, Suggest a fix and Ask. |
 | host.never.reason | This host is set to never send output to AI |
 | menu.explain | Explain |
 | menu.fix | Suggest a fix |
-| chip.failed | Command failed · Suggest a fix |
+| failed.line | Command failed · Exit {n} |
+| failed.fix | Suggest a fix |
 | ask.placeholder | Describe a command, e.g. what's using port 8080 |
 | ask.thinking | Thinking… |
 | ask.put | Put at prompt |
@@ -389,7 +396,7 @@ this plan is corrected before design starts.
   - the title bar mark;
   - the host "Never send" row;
   - the context menu items, enabled and disabled;
-  - the failed-command chip;
+  - the failed-command line under the terminal;
   - the Ask bar in all five states, with each badge level;
-  - the Assistant page with the preview, streaming, a fix result, an error and history.
+  - the Answers page with the preview, streaming, a fix result, an error and history.
 - The whole app on mock data with these screens, for review before any logic.

@@ -268,6 +268,15 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+    let mut args = std::env::args().skip_while(|a| a != "--ai-sheet");
+    if args.next().is_some() {
+        let dir = std::path::PathBuf::from(args.next().unwrap_or_else(|| "ai".into()));
+        let scale = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        if let Err(e) = sheet::ai(&dir, scale) {
+            eprintln!("ai sheet: {e}");
+        }
+        return Ok(());
+    }
     let mut args = std::env::args().skip_while(|a| a != "--page-sheet");
     if args.next().is_some() {
         let dir = std::path::PathBuf::from(args.next().unwrap_or_else(|| "pages".into()));

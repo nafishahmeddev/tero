@@ -49,8 +49,8 @@ pub fn buttons<'a>() -> Element<'a, Message> {
                     "Danger"
                 ),
                 labelled(
-                    Button::new("Upgrade", Btn::Soft(Tone::Accent))
-                        .icon(Icon::Sparkle)
+                    Button::new("Suggest a fix", Btn::Soft(Tone::Accent))
+                        .icon(Icon::Terminal)
                         .on_press(Message::Noop),
                     "Soft"
                 ),
