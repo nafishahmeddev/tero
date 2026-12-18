@@ -34,8 +34,13 @@ pub fn caps_lock() -> bool {
     false
 }
 
-/// What a double-click on the title bar's empty space does.
+/// What a double-click on the title bar's empty space does. Only macOS
+/// has a setting that picks something other than zoom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only macOS's setting picks Minimize or Nothing")
+)]
 pub enum DoubleClick {
     Zoom,
     Minimize,
@@ -43,51 +48,11 @@ pub enum DoubleClick {
 }
 
 impl DoubleClick {
-    /// From macOS's setting: "Minimize", "None", or anything else
-    /// ("Maximize", "Fill", unset) zooms, unless the older minimize
-    /// switch is on and the newer setting is unset.
-    pub fn from_setting(action: Option<&str>, older_minimize: bool) -> Self {
-        match action {
-            Some("Minimize") => DoubleClick::Minimize,
-            Some("None") => DoubleClick::Nothing,
-            Some(_) => DoubleClick::Zoom,
-            None if older_minimize => DoubleClick::Minimize,
-            None => DoubleClick::Zoom,
-        }
-    }
-
     /// The user's choice; zoom where the system has no such setting.
     pub fn current() -> Self {
         #[cfg(target_os = "macos")]
         return macos::double_click();
         #[cfg(not(target_os = "macos"))]
         DoubleClick::Zoom
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::DoubleClick;
-
-    #[test]
-    fn a_title_bar_double_click_does_what_the_system_setting_says() {
-        assert_eq!(
-            DoubleClick::from_setting(Some("Maximize"), false),
-            DoubleClick::Zoom
-        );
-        assert_eq!(
-            DoubleClick::from_setting(Some("Fill"), false),
-            DoubleClick::Zoom
-        );
-        assert_eq!(
-            DoubleClick::from_setting(Some("Minimize"), false),
-            DoubleClick::Minimize
-        );
-        assert_eq!(
-            DoubleClick::from_setting(Some("None"), true),
-            DoubleClick::Nothing
-        );
-        assert_eq!(DoubleClick::from_setting(None, true), DoubleClick::Minimize);
-        assert_eq!(DoubleClick::from_setting(None, false), DoubleClick::Zoom);
     }
 }

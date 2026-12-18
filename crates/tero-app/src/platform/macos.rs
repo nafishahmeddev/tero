@@ -45,9 +45,6 @@ pub fn prepare(handle: &dyn window::Window) {
     }
 }
 
-/// System Settings › Desktop & Dock › "Double-click a window's title bar
-/// to": `AppleActionOnDoubleClick`, or the older
-/// `AppleMiniaturizeOnDoubleClick`.
 /// The system's "Reduce motion" accessibility setting.
 pub fn reduce_motion() -> bool {
     // SAFETY: a read of a workspace property; NSWorkspace's shared
@@ -55,13 +52,16 @@ pub fn reduce_motion() -> bool {
     unsafe { NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() }
 }
 
+/// System Settings › Desktop & Dock › "Double-click a window's title bar
+/// to": `AppleActionOnDoubleClick`, or the older
+/// `AppleMiniaturizeOnDoubleClick`.
 pub fn double_click() -> DoubleClick {
     // SAFETY: reading the user's defaults; NSUserDefaults is thread-safe.
     unsafe {
         let defaults = NSUserDefaults::standardUserDefaults();
         let action = defaults.stringForKey(&NSString::from_str("AppleActionOnDoubleClick"));
         let minimize = defaults.boolForKey(&NSString::from_str("AppleMiniaturizeOnDoubleClick"));
-        DoubleClick::from_setting(action.map(|s| s.to_string()).as_deref(), minimize)
+        from_setting(action.map(|s| s.to_string()).as_deref(), minimize)
     }
 }
 
@@ -79,4 +79,32 @@ const ALPHA_SHIFT: u64 = 0x0001_0000;
 pub fn caps_lock() -> bool {
     // SAFETY: a pure query of the session's key state; no pointers.
     unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) & ALPHA_SHIFT != 0 }
+}
+
+/// "Minimize", "None", or anything else ("Maximize", "Fill", unset)
+/// zooms, unless the older minimize switch is on and the newer setting is
+/// unset.
+fn from_setting(action: Option<&str>, older_minimize: bool) -> DoubleClick {
+    match action {
+        Some("Minimize") => DoubleClick::Minimize,
+        Some("None") => DoubleClick::Nothing,
+        Some(_) => DoubleClick::Zoom,
+        None if older_minimize => DoubleClick::Minimize,
+        None => DoubleClick::Zoom,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DoubleClick, from_setting};
+
+    #[test]
+    fn a_title_bar_double_click_does_what_the_system_setting_says() {
+        assert_eq!(from_setting(Some("Maximize"), false), DoubleClick::Zoom);
+        assert_eq!(from_setting(Some("Fill"), false), DoubleClick::Zoom);
+        assert_eq!(from_setting(Some("Minimize"), false), DoubleClick::Minimize);
+        assert_eq!(from_setting(Some("None"), true), DoubleClick::Nothing);
+        assert_eq!(from_setting(None, true), DoubleClick::Minimize);
+        assert_eq!(from_setting(None, false), DoubleClick::Zoom);
+    }
 }
