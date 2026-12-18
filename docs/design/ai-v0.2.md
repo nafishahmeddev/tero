@@ -213,13 +213,12 @@ use tokens and theme roles only.
 | **Where your text goes** | Info line | "Stays on this Mac", "Goes to localhost:11434" or "Goes to Anthropic". |
 | **Sent so far** | Count and Clear | "14 requests from this safe" and "Clear record". |
 
-### 2. The AI mark in the title bar
+### 2. The AI button in the title bar
 
 While AI is on, a sparkle sits in the title bar before the side-panel
-button. It opens the side panel on its AI page, and stays lit while that
-page is open. Its tooltip reads "AI · On this Mac  ⌘I". While AI is off,
-it is not shown. How it looks follows the AI layer
-(design-system.md).
+button. It opens Ask, and stays lit while an AI block is open under the
+session. Its tooltip reads "Ask AI  ⌘I". While AI is off, it is not
+shown.
 
 ### 3. Host editor › "AI" row
 
@@ -239,57 +238,65 @@ sessions is off, with the reason given (see below).
 | All of the above, on a "Never send" host | Shown but disabled | | Tooltip: "This host is set to never send output to AI" |
 | All of the above, with AI off | Hidden | | |
 
-### 5. The Ask bar
+### 5. AI blocks (Ask, Explain, Suggest a fix)
 
-It docks under the terminal, nearest the prompt the command lands at.
-Ask and the find bar never show together: opening one closes the other.
-The answer opens above the field, so the field keeps its place.
+Every AI surface in a session is one **AI block**, docked under the
+terminal where the find bar and the failed-command line dock, so the
+answer sits next to the prompt it is about. One block shows at a time;
+opening one closes the other and the find bar. Look: design-system.md,
+"AI layer".
 
-- **Field:**
-  - Placeholder: "Describe a command, e.g. what's using port 8080".
-  - Enter sends. Esc closes and gives the keys back to the shell, using the same focus rules as find.
-- **States:**
-  - **Typing.**
-  - **Thinking:** a spinner, "Thinking…", and a Stop button.
-  - **Answer:** described below.
-  - **Error:** the error's wording, and Try again.
-- **Answer row:**
-  - The command in monospace, on one line, with a middle ellipsis when it's long. Hovering shows all of it.
-  - The model's one sentence, muted, underneath.
-  - The badge, with its reason line.
-  - Actions:
-    - **Put at prompt** (Enter): types the command without Enter, closes the bar, and focuses the terminal.
-    - **Copy** (⌘C).
-    - **Edit**: puts the command back in the field as text.
-  - On a **Danger** answer, the button reads "Put at prompt anyway", and the badge's reason is shown in red.
-- **Cloud preview** (when the setting is on): before sending, the bar shows "Sends: your words, the host's OS and shell · to Anthropic". Send and Cancel follow. The preview shows once per bar opening.
+- **The block:** a card on `surface_2` with a hairline edge, the sparkle
+  mark at the left of its first line, lined up with the terminal's text
+  above. The first line says what was asked; the answer is under it,
+  lined up after the mark. × (Esc) closes it and gives the keys back to
+  the shell.
+- **While the model works:** a thin accent line crosses the block's top
+  edge, "Thinking" shimmers on the first line, and Stop (Esc) sits
+  beside it. Nothing else in the window waits.
 
-### 6. Explain and Fix cards (the side panel)
+**Ask (⌘I)**
 
-They use a new side-panel page, **AI** (`sparkles`, first in the strip), beside Host,
-Snippets and Look. It opens by itself when Explain or Fix starts.
+- **Typing:** the first line is the field, ringed in the accent like any
+  focused field, with Ask (Enter) at its right, off until there is text.
+  With the field empty, three requests to send with one press sit under
+  it ("Try …").
+- **Thinking:** the request as plain text, then Thinking and Stop.
+- **Answer:**
+  - The command in monospace in a well, on one line, with a middle
+    ellipsis when it's long (hover shows all of it).
+  - The model's one sentence, muted, then the badge with its reason.
+  - Actions at the right: **Edit** (back into the field as text),
+    **Copy** (⌘C), **Put at prompt** (Enter: types the command without
+    Enter, closes the block, focuses the terminal). On a **Danger**
+    answer it reads "Put at prompt anyway", and the reason is red.
+- **Error:** the error's wording, and Try again.
+- **Cloud preview** (setting on): "Sends your words and the host's OS and
+  shell to Anthropic", with Cancel and Send. Once per opening.
 
-- **Header:**
-  - "Explain" or "Suggest a fix".
-  - The host name.
-  - The provider ("On this Mac").
-- **Preview** (cloud only, setting on):
-  - The exact text to send, in a monospace block, with masked secrets shown as a "‹secret›" chip.
-  - A count line: "120 lines · 2 secrets masked".
-  - Send and Cancel buttons.
-- **Streaming:**
-  - The answer appears as it arrives, in plain text with code spans.
-  - A Stop button is shown while streaming.
-  - Nothing else in the window waits on the answer.
-- **Fix result:** the explanation, then a command row identical to the Ask answer row (badge, Put at prompt, Copy).
-- **History:** the last 10 cards of this session stay in the page (in memory only), newest first. Each is collapsed to one line once it is older than the latest.
+**Explain and Suggest a fix**
+
+- **First line:** "Explain this" or "Why did this fail?", then a chip with
+  what it is about (the failed command in monospace, or "4 lines of
+  output"), then where the answer comes from ("On this Mac") and ×.
+- **Preview** (cloud only, setting on): "Sends this to Anthropic", the
+  exact text in a monospace well with masked secrets as a "secret" chip,
+  the counts ("5 lines · 1 secret masked"), Cancel and Send.
+- **Streaming:** the answer as it arrives, in plain text with code spans,
+  the newest letters fading in behind an accent caret; Stop on the
+  first line.
+- **Explained:** the text, with a Copy button on the first line.
+- **Fix result:** the explanation, then a command exactly as in Ask
+  (without Edit).
+- **History:** none on screen. The block holds the latest answer; the
+  connection log keeps only the size and time of each request.
 
 ### Empty and edge states
 
 - **No model is set up yet:** the AI switch is on but the model fails its test. Every AI action opens Settings › AI instead, with the reason highlighted.
 - **Offline:** for cloud or local kinds, "Can't reach the model. Check the connection or the server address."
-- **Selection too long:** it is cut to the caps, and the card says "Only the last 120 lines were sent".
-- **The session closes mid-answer:** the stream is cancelled, and the card shows "Session closed".
+- **Selection too long:** it is cut to the caps, and the block says "Only the last 120 lines were sent.".
+- **The session closes mid-answer:** the stream is cancelled, and the block says "The session closed before the answer came.".
 
 ## Words (all UI text for 0.2)
 
@@ -397,6 +404,6 @@ this plan is corrected before design starts.
   - the context menu items, enabled and disabled;
   - the failed-command line under the terminal;
   - the Ask bar in all five states, with each badge level;
-  - the AI page as bubbles: preview, thinking, streaming, a fix result, an error, closed, and the empty page with starters;
-  - motion as frames (the thinking bar every 0.3 s), in both directions under review (Aurora, Halo).
+  - Explain and Fix blocks: preview, thinking, streaming, explained, a fix result, an error, closed;
+  - motion as frames (a working block every 0.2 s).
 - The whole app on mock data with these screens, for review before any logic.

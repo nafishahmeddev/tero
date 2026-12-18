@@ -1,73 +1,9 @@
-//! The AI layer's colours. Only AI surfaces wear them (the prompt bar,
-//! the assistant's mark, its answers); the rest of Tero stays flat
-//! (docs/design-system.md, "AI layer").
-//!
-//! The layer runs from Sapphire, Tero's accent, to Iris, one cool violet
-//! step round the hue wheel (OKLCH h 272 → 295). Two neighbouring hues
-//! read as one light source instead of a second accent, and Iris sits on
-//! the same ink hue family the surfaces are made of.
-use super::palette::hex;
+//! The AI layer's motion. AI surfaces use the accent and the surfaces
+//! every other screen uses; what sets them apart is the sparkle mark, a
+//! thin progress line while the model works, a shimmer over "Thinking",
+//! and text that fades in as it streams (docs/design-system.md, "AI
+//! layer").
 use iced::Color;
-
-/// Iris, the far end of the AI gradient: Night uses its 300 step, Day its
-/// 600, so each end has the same weight against the background as the
-/// Sapphire end.
-pub const IRIS_NIGHT: Color = hex(0xA996FF);
-pub const IRIS_DAY: Color = hex(0x7458E8);
-
-/// Which way the AI layer is drawn. Two directions are under review;
-/// the one not chosen is removed with its tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AiLook {
-    /// A Sapphire-to-Iris ring that turns slowly, with a wide soft glow.
-    #[default]
-    Aurora,
-    /// A Sapphire ring with a closer, quieter glow.
-    Halo,
-}
-
-/// The colours of the AI layer in one mode.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AiColors {
-    /// The gradient's Sapphire end (the accent).
-    pub start: Color,
-    /// The gradient's Iris end.
-    pub end: Color,
-    /// The glow around an AI surface that is working.
-    pub glow: Color,
-    /// The ring of an AI surface at rest.
-    pub rest: Color,
-    /// Text and glyphs on the gradient (the assistant's mark).
-    pub on_gradient: Color,
-}
-
-impl AiColors {
-    pub fn new(accent: Color, dark: bool) -> Self {
-        let end = if dark { IRIS_NIGHT } else { IRIS_DAY };
-        Self {
-            start: accent,
-            end,
-            glow: Color {
-                a: if dark {
-                    crate::tokens::ai::GLOW_ALPHA_NIGHT
-                } else {
-                    crate::tokens::ai::GLOW_ALPHA_DAY
-                },
-                ..accent
-            },
-            rest: Color {
-                a: crate::tokens::ai::REST_ALPHA,
-                ..accent
-            },
-            on_gradient: hex(0xFFFFFF),
-        }
-    }
-
-    /// The gradient's colour at `t` (0 is Sapphire, 1 is Iris).
-    pub fn at(&self, t: f32) -> Color {
-        mix(self.start, self.end, t)
-    }
-}
 
 /// Straight mix of two colours, `t` from 0 (`a`) to 1 (`b`).
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
@@ -91,25 +27,16 @@ pub mod motion {
         (t / cycle).rem_euclid(1.0)
     }
 
-    /// The ring's gradient angle in radians: one slow turn per cycle.
-    pub fn ring_angle(t: f32) -> f32 {
-        phase(t, ai::RING_CYCLE) * std::f32::consts::TAU
-    }
-
-    /// How strong the glow is: it breathes between its rest and full
-    /// strength, eased so it lingers at each end.
-    pub fn glow(t: f32) -> f32 {
-        let p = phase(t, ai::GLOW_CYCLE);
-        let wave = 0.5 - 0.5 * (p * std::f32::consts::TAU).cos();
-        ai::GLOW_LOW + (1.0 - ai::GLOW_LOW) * wave
-    }
-
-    /// The opacity of dot `i` of the three thinking dots: each rises and
-    /// falls in turn, a third of a cycle apart.
-    pub fn dot(t: f32, i: usize) -> f32 {
-        let p = phase(t - i as f32 * ai::DOT_CYCLE / 3.0, ai::DOT_CYCLE);
-        let wave = 0.5 - 0.5 * (p * std::f32::consts::TAU).cos();
-        ai::DOT_LOW + (1.0 - ai::DOT_LOW) * wave
+    /// The progress line's lit segment as (start, end), shares of the
+    /// track's width: it eases in from the left edge and out at the right
+    /// once per cycle, cut where it runs past either edge.
+    pub fn progress(t: f32) -> (f32, f32) {
+        let p = phase(t, ai::PROGRESS_CYCLE);
+        // Ease in and out, so the segment speeds up mid-track.
+        let eased = p * p * (3.0 - 2.0 * p);
+        let head = eased * (1.0 + ai::PROGRESS_SPAN);
+        let tail = head - ai::PROGRESS_SPAN;
+        (tail.clamp(0.0, 1.0), head.clamp(0.0, 1.0))
     }
 
     /// How lit letter `i` of `n` is as the shimmer passes: a soft band of
@@ -138,33 +65,23 @@ mod tests {
     use crate::tokens::ai;
 
     #[test]
-    fn loops_repeat_each_cycle() {
-        for t in [0.0, 0.7, 2.3] {
-            assert!((ring_angle(t) - ring_angle(t + ai::RING_CYCLE)).abs() < 1e-3);
-            assert!((glow(t) - glow(t + ai::GLOW_CYCLE)).abs() < 1e-4);
-            assert!((dot(t, 1) - dot(t + ai::DOT_CYCLE, 1)).abs() < 1e-4);
+    fn the_progress_line_crosses_the_track_each_cycle() {
+        for k in 0..200 {
+            let t = k as f32 * 0.013;
+            let (a, b) = progress(t);
+            assert!((0.0..=1.0).contains(&a) && (0.0..=1.0).contains(&b));
+            assert!(a <= b);
+            assert!(b - a <= ai::PROGRESS_SPAN + 1e-4);
+            let (a2, b2) = progress(t + ai::PROGRESS_CYCLE);
+            assert!((a - a2).abs() < 1e-3 && (b - b2).abs() < 1e-3);
         }
-    }
-
-    #[test]
-    fn the_glow_never_goes_out() {
-        let lows = (0..200).map(|i| glow(i as f32 * 0.05));
-        let min = lows.fold(1.0f32, f32::min);
-        assert!((ai::GLOW_LOW - 1e-4..ai::GLOW_LOW + 0.01).contains(&min));
-        assert!((glow(ai::GLOW_CYCLE / 2.0) - 1.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn the_dots_take_turns() {
-        // When the first is brightest, the other two are not.
-        let t = ai::DOT_CYCLE / 2.0;
-        assert!(dot(t, 0) > dot(t, 1) && dot(t, 0) > dot(t, 2));
-        for i in 0..3 {
-            for k in 0..50 {
-                let v = dot(k as f32 * 0.03, i);
-                assert!((ai::DOT_LOW - 1e-4..=1.0 + 1e-4).contains(&v));
-            }
-        }
+        // It starts off at the left edge and ends past the right one.
+        assert_eq!(progress(0.0), (0.0, 0.0));
+        let (end, _) = progress(ai::PROGRESS_CYCLE - 1e-4);
+        assert!(end > 0.99);
+        // Mid-cycle a whole segment is on the track.
+        let (a, b) = progress(ai::PROGRESS_CYCLE / 2.0);
+        assert!((b - a - ai::PROGRESS_SPAN).abs() < 1e-3);
     }
 
     #[test]
@@ -187,12 +104,5 @@ mod tests {
         assert_eq!(arrival(0.0), 0.0);
         assert!((arrival(ai::FADE_IN / 2.0) - 0.5).abs() < 1e-4);
         assert_eq!(arrival(ai::FADE_IN * 10.0), 1.0);
-    }
-
-    #[test]
-    fn the_gradient_runs_from_the_accent() {
-        let c = super::AiColors::new(crate::theme::brand::ACTIVE.solid(true), true);
-        assert_eq!(c.at(0.0), c.start);
-        assert_eq!(c.at(1.0), c.end);
     }
 }

@@ -18,8 +18,7 @@ colours.
 4. **Soft, not round.** Corners are rounded enough to feel friendly and
    stay concentric when nested.
 5. **Product-true, never generic.** Every screen passes the checklist in
-   "No generic look" below before it ships. AI surfaces are the one
-   scoped exception, with their own rules ("AI layer").
+   "No generic look" below before it ships.
 
 ## No generic look (a standing rule for every screen)
 
@@ -29,8 +28,8 @@ fix the design; do not ship it as a known gap.
 
 | Never | Instead |
 | --- | --- |
-| Gradients, glows, blurs, shadows used as decoration (outside the AI layer) | Flat surfaces from the theme; depth from surface steps and hairlines |
-| Sparkle or magic-wand icons, emoji (outside the AI layer) | Lucide icons that name what the control does |
+| Gradients, glows, blurs, shadows used as decoration | Flat surfaces from the theme; depth from surface steps and hairlines |
+| Sparkle or magic-wand icons, emoji (the sparkle marks AI, nothing else) | Lucide icons that name what the control does |
 | A second accent or purple-ish tints | Sapphire alone says "act here"; tones only for status |
 | Blobs, floating shapes, outlines that mean nothing | Only shapes that are Tero's own parts |
 | Stock-style illustration | Pictures drawn from Tero's real UI: session cards with a real prompt, host rows, the lock, at true type and proportion |
@@ -363,48 +362,43 @@ picture. Reasons: docs/design/onboarding.md.
   `::note`, `check_maybe`. Gallery: "First run".
 - Reasons and sources: docs/research/onboarding.md.
 
-## AI layer (the one place glow, gradient and looping motion live)
+## AI layer
 
-Nafish's call (2026-12-18): AI surfaces should look like the AI tools
-people know, with light, motion and bubbles. That is allowed **only on AI
-surfaces**: the Ask bar, the AI page of the side panel, the assistant's
-mark, and the AI section of Settings. Every other screen stays flat.
-The patterns and their reasons are in research/ai-ui-patterns.md.
+AI surfaces use the same surfaces, type, accent and buttons as every
+other screen. Two rounds with glow, gradients and chat bubbles were
+rejected (2026-12-18): in a terminal they read as decoration and
+fight the content. What marks AI is small and consistent instead.
+Reasons and patterns: research/ai-ui-patterns.md.
 
-**Colour.** Light goes from Sapphire (the accent) to Iris, a cool violet
-one step round the wheel (h 272 → 295): `IRIS_NIGHT` #A996FF, `IRIS_DAY`
-#7458E8 (`theme::ai`). Two neighbouring hues read as one light, not a
-second accent. Buttons, links and focus stay Sapphire only. Risk badges
-keep their status tones.
+**Where it lives.** Every AI surface is an **AI block** docked under the
+terminal, where the find bar and the failed-command line dock, so an
+answer sits next to the prompt it is about. One at a time.
 
 **Parts** (`components::ai`, `components::answer`):
 
 | Part | What it is |
 | --- | --- |
-| `ai_ring` | The ring around a working AI surface. At rest it is faint. While in use it lights: Aurora with the turning gradient and two glows (Sapphire close, Iris wide); Halo with a Sapphire ring and a close glow. |
-| `assistant_mark` | A round tile with the sparkle. Gradient (Aurora) or accent tint (Halo). It is lit by the ring while answering. |
-| `thinking` | Three dots rising in turn, with a band of light passing over "Thinking". |
-| `streaming` | The answer as it arrives. The newest letters fade in, with the accent caret after them. |
-| `bubble_mine` / `bubble_theirs` | What was asked, at the right on the accent tint, and what came back, at the left beside the mark. The corner nearest the speaker is tucked in. |
-| `suggestion`, `starters` | Requests sent with one press, and the empty page that offers them. |
-| `AskBar`, `Exchange`, `CommandAnswer` | The Ask bar, one exchange on the AI page, and a suggested command with its risk badge and **Put at prompt**. |
+| `ai_block` | A card on `surface_2` with a hairline edge, ringed in the accent while it has the keyboard (as a field is). The mark starts its first line; the body lines up after the mark. Its inset matches the terminal's, so the mark sits under the terminal's text. |
+| `ai_mark` | The sparkle at icon size SM, in the accent. The only place the sparkle is used, with the AI items of the terminal's menu and the title bar's Ask button. |
+| `ai_progress` | A 2 px accent line crossing the block's top edge while the model works. Same height when idle, so the block never moves. |
+| `thinking` | "Thinking" in medium weight, a band of accent light passing over it. |
+| `streaming` | The answer as it arrives: the newest letters fade in, an accent caret after them. A code span is never split while fading. |
+| `attached` | A quiet chip naming what a request is about: the failed command in monospace, or "4 lines of output". |
+| `AskBar`, `Exchange`, `CommandAnswer` | Ask; Explain and Suggest a fix; a suggested command in a monospace well with its risk badge, **Copy** and **Put at prompt**. |
 
 **Rules**
 
-- **Light means working.** The glow shows only while the bar is in use
-  or an answer is coming. At rest an AI surface is flat, with a faint
-  ring.
-- **One glowing surface at a time**, and never on a button.
-- **Gradients** are only on the ring, the mark and the thinking dots.
-  Text stays solid, for contrast.
-- **Every value comes from `tokens::ai`:** ring width, glow size and
-  strength by mode, cycles (ring 6 s, glow 2.4 s, dots 1.2 s, shimmer
-  1.6 s), fade-in 0.18 s, and 30 fps.
+- **No glow, gradient, bubble or AI-only colour.** Accent only, on the
+  mark, the progress line, the caret and the shimmer.
+- **Motion only while the model works,** and only the progress line, the
+  shimmer and the fade-in. Values in `tokens::ai` (line 1.4 s a pass,
+  shimmer 1.6 s, fade-in 0.18 s, 30 fps).
 - **Motion is drawn from the app's clock `t`** through pure functions
-  (`theme::ai::motion`, tested). The app asks for frames only while an AI
-  surface is working and on screen, so it costs nothing at idle.
-- **Reduce Motion:** `t` stays fixed and no frames are asked for. The
-  ring and glow still show, without moving.
+  (`theme::ai::motion`, tested). The app asks for frames only while a
+  block is working and on screen, so it costs nothing at idle. Under
+  Reduce Motion `t` stays fixed and no frames are asked for.
+- **Real content in the gallery:** commands, errors and logs as they
+  appear on a server.
 - **Words stay plain:** no "magic", and no greeting.
 
 ## Motion

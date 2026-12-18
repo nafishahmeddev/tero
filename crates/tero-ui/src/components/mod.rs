@@ -71,7 +71,7 @@ mod transfer;
 pub mod typography;
 
 pub use ai::{
-    ai_ring, assistant_mark, bubble_mine, bubble_theirs, starters, streaming, suggestion, thinking,
+    ai_block, attached, mark as ai_mark, progress as ai_progress, streaming, suggestion, thinking,
 };
 pub use anchor::anchor;
 pub use answer::{

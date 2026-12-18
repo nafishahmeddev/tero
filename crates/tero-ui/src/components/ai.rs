@@ -1,112 +1,116 @@
-//! The AI layer's parts: the ring and glow around a working AI surface,
-//! the assistant's mark, the thinking and streaming states, bubbles for
-//! what was asked and what came back, and suggested requests.
+//! The AI layer's parts: the block every AI surface sits in, its mark,
+//! the progress line and "Thinking" while the model works, text as it
+//! streams in, and what a request was about.
 //!
-//! Only AI surfaces use these (docs/design-system.md, "AI layer"). Motion
-//! is drawn from `t`, seconds on the app's clock: the app asks for frames
-//! only while an AI surface is working and on screen, and under Reduce
-//! Motion passes a fixed `t` and asks for none.
+//! AI blocks dock under the terminal like the rest of a session's bars,
+//! on the same surfaces, type and accent (docs/design-system.md, "AI
+//! layer"). Motion is drawn from `t`, seconds on the app's clock: the
+//! app asks for frames only while a block is working and on screen, and
+//! under Reduce Motion passes a fixed `t` and asks for none.
 use super::{Button, typography};
-use crate::style::{button::Class as Btn, container::Class, text::Class as TextClass};
-use crate::theme::ai::{AiLook, mix, motion};
-use crate::{Element, Icon, Theme, fonts, tokens};
+use crate::style::{container::Class, text::Class as TextClass};
+use crate::theme::ai::{mix, motion};
+use crate::{Element, Icon, Theme, Tone, fonts, tokens};
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{button, column, container, rich_text, row, space, span};
+use iced::widget::{Column, column, container, rich_text, row, space, span};
 use iced::{Font, Length, alignment, border};
 
-/// `content` inside the AI ring: at rest a faint ring; while `active`
-/// the ring lights (Aurora: turning Sapphire to Iris) and a soft glow
-/// breathes around it.
-pub fn ai_ring<'a, M: 'a>(
-    look: AiLook,
+/// The mark an AI block starts with: the sparkle in the accent, at the
+/// size of the icons beside it.
+pub fn mark<'a, M: 'a>() -> Element<'a, M> {
+    Icon::Sparkle.view(tokens::icon::SM, TextClass::Tone(Tone::Accent))
+}
+
+/// The block an AI surface sits in: `head` on the mark's line, then
+/// `body` under it, lined up with the text after the mark. While `busy`
+/// a progress line runs along its top edge; while `focused` it is ringed
+/// in the accent, as a field with the keyboard is.
+pub fn ai_block<'a, M: 'a>(
     t: f32,
-    active: bool,
-    content: impl Into<Element<'a, M>>,
+    focused: bool,
+    busy: bool,
+    head: impl Into<Element<'a, M>>,
+    body: Option<Element<'a, M>>,
 ) -> Element<'a, M> {
-    let ring = container(
-        container(content)
-            .width(Length::Fill)
-            .class(Class::AiSurface),
-    )
-    .padding(tokens::ai::RING)
+    let mut inner = Column::new()
+        .push(
+            row![mark(), container(head).width(Length::Fill)]
+                .spacing(tokens::space::SM)
+                .align_y(alignment::Vertical::Center),
+        )
+        .spacing(tokens::space::MD);
+    if let Some(body) = body {
+        inner = inner.push(
+            row![
+                space().width(tokens::icon::SM),
+                container(body).width(Length::Fill)
+            ]
+            .spacing(tokens::space::SM),
+        );
+    }
+    // The mark lines up with the terminal's text above (the same inset).
+    container(column![
+        progress(t, busy),
+        container(inner).padding(iced::Padding {
+            top: tokens::space::SM,
+            right: tokens::space::LG,
+            bottom: tokens::space::MD,
+            left: tokens::space::LG,
+        }),
+    ])
     .width(Length::Fill)
-    .class(Class::AiRing {
-        look,
-        angle: motion::ring_angle(t),
-        glow: motion::glow(t),
-        active,
-    });
-    if active && look == AiLook::Aurora {
-        // A second, wider light in Iris behind the Sapphire one.
-        container(ring)
-            .width(Length::Fill)
-            .class(Class::AiHalo {
-                glow: motion::glow(t),
-            })
-            .into()
-    } else {
-        ring.into()
-    }
+    .class(Class::AiBlock { focused })
+    .into()
 }
 
-/// The assistant's mark: a round tile with the sparkle every AI surface
-/// is known by. `live` circles it in the glowing ring while it works.
-pub fn assistant_mark<'a, M: 'a>(look: AiLook, size: f32, t: f32, live: bool) -> Element<'a, M> {
-    let glyph = if size >= tokens::ai::MARK_LARGE {
-        tokens::icon::LG
-    } else {
-        tokens::icon::SM
-    };
-    let tile = container(Icon::Sparkle.view(glyph, TextClass::Inherit))
-        .center(size)
-        .class(Class::AiMark(look));
-    if live {
-        container(tile)
-            .padding(tokens::ai::RING)
-            .class(Class::AiRing {
-                look,
-                angle: motion::ring_angle(t),
-                glow: motion::glow(t),
-                active: true,
-            })
-            .into()
-    } else {
-        tile.into()
+/// The line along a block's top edge: a lit segment crossing it while
+/// `busy`, nothing (the same height) otherwise, so the block never moves.
+/// It is inset by the corner radius so it runs along the straight edge.
+pub fn progress<'a, M: 'a>(t: f32, busy: bool) -> Element<'a, M> {
+    let h = tokens::ai::PROGRESS_HEIGHT;
+    if !busy {
+        return space().height(h).into();
     }
+    let (from, to) = motion::progress(t);
+    // Shares as whole parts of a thousand.
+    let part = |x: f32| (x * 1000.0).round() as u16;
+    let (a, b) = (part(from), part(to));
+    let mut track = row![].height(h);
+    if a > 0 {
+        track = track.push(space().width(Length::FillPortion(a)));
+    }
+    if b > a {
+        track = track.push(
+            container(space())
+                .width(Length::FillPortion(b - a))
+                .height(h)
+                .class(Class::AiProgress),
+        );
+    }
+    if b < 1000 {
+        track = track.push(space().width(Length::FillPortion(1000 - b)));
+    }
+    container(track)
+        .padding([0.0, tokens::radius::LG])
+        .width(Length::Fill)
+        .into()
 }
 
-/// Three dots rising in turn, then the words with a band of light
-/// passing over them.
+/// The words with a band of light passing over them, from the quiet
+/// text colour to the accent and back.
 pub fn thinking<'a, M: 'a>(theme: &Theme, t: f32, words: &'a str) -> Element<'a, M> {
-    let ai = theme.ai();
-    let quiet = theme.colors.text_muted;
-    let dots = row((0..3).map(|i| {
-        container(space())
-            .width(tokens::ai::DOT)
-            .height(tokens::ai::DOT)
-            .class(Class::AiDot {
-                at: i as f32 / 2.0,
-                alpha: motion::dot(t, i),
-            })
-            .into()
-    }))
-    .spacing(tokens::space::XS)
-    .align_y(alignment::Vertical::Center);
+    let c = &theme.colors;
     let n = words.chars().count();
     let spans: Vec<Span<'a, (), Font>> = words
         .char_indices()
         .enumerate()
         .map(|(i, (at, ch))| {
-            let lit = motion::shimmer(t, i, n);
             span(&words[at..at + ch.len_utf8()])
                 .font(fonts::UI_MEDIUM)
-                .color(mix(quiet, ai.at(i as f32 / n.max(1) as f32), lit))
+                .color(mix(c.text_muted, c.accent.solid, motion::shimmer(t, i, n)))
         })
         .collect();
-    row![dots, rich_text(spans).size(tokens::text::SMALL)]
-        .spacing(tokens::space::SM)
-        .align_y(alignment::Vertical::Center)
-        .into()
+    rich_text(spans).size(tokens::text::SMALL).into()
 }
 
 /// A model's text as it arrives: paragraphs and `code` as in
@@ -115,12 +119,7 @@ pub fn thinking<'a, M: 'a>(theme: &Theme, t: f32, words: &'a str) -> Element<'a,
 /// piece came.
 pub fn streaming<'a, M: 'a>(theme: &Theme, text: &'a str, since: f32) -> Element<'a, M> {
     let c = &theme.colors;
-    let ai = theme.ai();
-    let tail_from = text
-        .char_indices()
-        .rev()
-        .nth(tokens::ai::TAIL.saturating_sub(1))
-        .map_or(0, |(i, _)| i);
+    let tail_from = fading_from(text);
     let (settled, tail) = text.split_at(tail_from);
     let mut col = column![].spacing(tokens::space::SM);
     let paras: Vec<&str> = settled.split("\n\n").collect();
@@ -138,7 +137,7 @@ pub fn streaming<'a, M: 'a>(theme: &Theme, text: &'a str, since: f32) -> Element
                         .color(c.text.scale_alpha(motion::arrival(age))),
                 );
             }
-            spans.push(span(" ▍").font(fonts::UI).color(ai.start));
+            spans.push(span(" ▍").font(fonts::UI).color(c.accent.solid));
         }
         col = col.push(
             rich_text(spans)
@@ -148,6 +147,21 @@ pub fn streaming<'a, M: 'a>(theme: &Theme, text: &'a str, since: f32) -> Element
         );
     }
     col.into()
+}
+
+/// Where the still-fading tail of streamed `text` starts: its last
+/// [`tokens::ai::TAIL`] characters, never reaching back over a `` ` ``,
+/// so a code span stays whole on the settled side.
+fn fading_from(text: &str) -> usize {
+    let from = text
+        .char_indices()
+        .rev()
+        .nth(tokens::ai::TAIL.saturating_sub(1))
+        .map_or(0, |(i, _)| i);
+    match text[from..].rfind('`') {
+        Some(k) => from + k + 1,
+        None => from,
+    }
 }
 
 /// `para` as spans: plain words in the interface font, `code` in the
@@ -172,112 +186,51 @@ pub(super) fn code_spans<'a>(theme: &Theme, para: &'a str) -> Vec<Span<'a, (), F
         .collect()
 }
 
-/// What the person asked, at the right of the thread on the accent's
-/// tint.
-pub fn bubble_mine<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    let content = content.into();
-    row![
-        space::horizontal().width(Length::FillPortion(share(false))),
-        container(
-            container(content)
-                .padding(tokens::ai::BUBBLE_PAD)
-                .class(Class::BubbleMine)
-        )
-        .align_right(Length::FillPortion(share(true))),
-    ]
-    .into()
-}
-
-/// The thread's split between the room left free beside a person's
-/// bubble and the bubble's own room, in whole parts.
-fn share(bubble: bool) -> u16 {
-    let parts = (tokens::ai::BUBBLE_SHARE * 100.0).round() as u16;
-    if bubble { parts } else { 100 - parts }
-}
-
-/// What came back, at the left with the assistant's mark beside it;
-/// `live` lights the mark while the answer is still coming.
-pub fn bubble_theirs<'a, M: 'a>(
-    look: AiLook,
-    t: f32,
-    live: bool,
-    content: impl Into<Element<'a, M>>,
-) -> Element<'a, M> {
-    row![
-        assistant_mark(look, tokens::ai::MARK, t, live),
-        container(content)
-            .padding(tokens::ai::BUBBLE_PAD)
-            .width(Length::Fill)
-            .class(Class::BubbleTheirs),
-    ]
-    .spacing(tokens::space::SM)
-    .into()
-}
-
-/// A request to send with one press: a quiet pill.
-pub fn suggestion<'a, M: Clone + 'a>(label: &'a str, on_press: M) -> Element<'a, M> {
-    super::reachable(
-        button(
-            iced::widget::text(label)
-                .size(tokens::text::SMALL)
-                .font(fonts::UI_MEDIUM),
-        )
-        .padding(tokens::inset::CHIP)
-        .class(Btn::AiChip)
-        .on_press(on_press),
-    )
-    .radius(Btn::AiChip.radius())
-    .into()
-}
-
-/// Where a conversation starts: the mark, what can be asked, and a few
-/// requests to send with one press.
-pub fn starters<'a, M: Clone + 'a>(
-    look: AiLook,
-    title: &'a str,
-    line: &'a str,
-    picks: Vec<(&'a str, M)>,
-) -> Element<'a, M> {
-    column![
-        assistant_mark(look, tokens::ai::MARK_LARGE, 0.0, false),
-        column![
-            typography::heading(title).class(TextClass::Primary),
-            typography::small(line),
+/// What a request was about, as a quiet chip after it: the failed
+/// command (`command`, in the terminal font), or how much output was
+/// selected.
+pub fn attached<'a, M: 'a>(label: &'a str, command: bool) -> Element<'a, M> {
+    let words: Element<'a, M> = if command {
+        typography::mono_small(label)
+            .class(TextClass::Secondary)
+            .into()
+    } else {
+        typography::small(label).class(TextClass::Secondary).into()
+    };
+    container(
+        row![
+            Icon::Terminal.view(tokens::icon::XS, TextClass::Muted),
+            words,
         ]
-        .spacing(tokens::space::XS),
-        row(picks.into_iter().map(|(l, m)| suggestion(l, m)))
-            .spacing(tokens::space::XS)
-            .wrap()
-            .vertical_spacing(tokens::space::XS),
-    ]
-    .spacing(tokens::space::MD)
+        .spacing(tokens::space::XS)
+        .align_y(alignment::Vertical::Center),
+    )
+    .padding(tokens::inset::CHIP)
+    .class(Class::Tint(Tone::Neutral))
     .into()
 }
 
-/// What the person's request was about: a few lines of the selection or
-/// the failed command, in the terminal font.
-pub fn quote<'a, M: 'a>(text: &'a str) -> Element<'a, M> {
-    typography::mono_small(text)
-        .class(TextClass::Secondary)
-        .wrapping(Wrapping::WordOrGlyph)
-        .into()
-}
-
-/// Ghost button for a bubble's actions, small.
-pub(super) fn quiet<'a, M: Clone + 'a>(label: &'a str, icon: Icon, on_press: M) -> Button<'a, M> {
+/// A request to send with one press.
+pub fn suggestion<'a, M: Clone + 'a>(label: &'a str, on_press: M) -> Element<'a, M> {
     Button::ghost(label)
-        .icon(icon)
         .size(super::Size::Sm)
         .on_press(on_press)
+        .into()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::fading_from;
+    use crate::tokens::ai::TAIL;
 
     #[test]
-    fn a_bubble_leaves_room_beside_it() {
-        assert_eq!(share(true) + share(false), 100);
-        assert!(share(true) > share(false));
+    fn the_fading_tail_never_splits_a_code_span() {
+        let plain = "The API gave up waiting for the billing service";
+        assert_eq!(plain[fading_from(plain)..].chars().count(), TAIL);
+        let code = "shows why: `billing-svc` is ina";
+        let tail = &code[fading_from(code)..];
+        assert!(!tail.contains('`'));
+        assert_eq!(tail, " is ina");
+        assert_eq!(fading_from("ab"), 0);
     }
 }

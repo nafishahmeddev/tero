@@ -1,29 +1,26 @@
-//! AI v0.2 on mock data: the AI layer's parts in each of their states,
-//! motion as frames, and whole windows in both directions under review
-//! (Aurora and Halo). Nothing here talks to a model.
+//! AI v0.2 on mock data: the AI blocks in each of their states, motion
+//! as frames, and whole windows. Nothing here talks to a model.
 use super::{demo, dialog};
 use crate::{Message, metrics};
-use iced::widget::{column, container, row, rule, space};
+use iced::widget::{column, container, row, space};
 use iced::{Length, alignment};
 use std::rc::Rc;
 use tero_ui::components::{
     AskBar, AskState, Button, CardBody, CardKind, ChromeBar, ChromeTab, CommandAnswer, Destination,
-    Exchange, MenuEntry, MenuItem, PanelTab, Risk, Size, Strip, StripView, assistant_mark,
+    Exchange, MenuEntry, MenuItem, Risk, Size, Strip, StripView, ai_block, ai_progress, attached,
     chrome_icon, chrome_toggle, compact_setting_row, failed_line, form_section, menu, pane_frame,
-    panel_section, risk_line, select, setting_row, settings_group, side_panel, starters, switch,
-    terminal_preview, thinking, typography,
+    risk_line, select, setting_row, settings_group, switch, terminal_preview, thinking, typography,
 };
 use tero_ui::style::container::Class as Box_;
 use tero_ui::style::text::Class as TextClass;
-use tero_ui::theme::ai::AiLook;
 use tero_ui::{Element, Icon, OsMark, Theme, tokens};
 
 /// What the preview shows in place of a secret (the masking's mark).
 const MARK: &str = "‹secret›";
 
-/// The moment the still pictures show: the glow near its peak, the
+/// The moment the still pictures show: the progress line mid-track, the
 /// shimmer part way over "Thinking".
-pub const STILL: f32 = 1.1;
+pub const STILL: f32 = 0.8;
 
 // Terminal colours by ANSI index.
 const G: Option<usize> = Some(2);
@@ -47,6 +44,8 @@ macro_rules! prompt {
     };
 }
 
+const STATUS: [Seg; 5] = prompt!("systemctl is-active api billing-svc");
+const DEPLOY: [Seg; 5] = prompt!("git log --oneline -3");
 const TAIL: [Seg; 5] = prompt!("tail -n 4 logs/api.log");
 const RESTART: [Seg; 5] = prompt!("sudo systemctl restart ngnix");
 const IDLE: [Seg; 5] = prompt!("");
@@ -56,6 +55,19 @@ fn work(theme: &Theme) -> Element<'static, Message> {
     terminal_preview(
         theme,
         &[
+            &DEPLOY,
+            &[
+                ("a41c9e2 ", Y, false),
+                ("Retry billing calls with backoff", None, false),
+            ],
+            &[
+                ("7f02b18 ", Y, false),
+                ("Cache sessions_by_user for 30 s", None, false),
+            ],
+            &[("c3d55e0 ", Y, false), ("Bump tokio to 1.44", None, false)],
+            &STATUS,
+            &[("active", G, false)],
+            &[("inactive", R, false)],
             &TAIL,
             &[
                 ("12:04:51 ", M, false),
@@ -87,6 +99,17 @@ fn failed(theme: &Theme) -> Element<'static, Message> {
     terminal_preview(
         theme,
         &[
+            &prompt!("sudo nginx -t"),
+            &[(
+                "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok",
+                None,
+                false,
+            )],
+            &[(
+                "nginx: configuration file /etc/nginx/nginx.conf test is successful",
+                None,
+                false,
+            )],
             &RESTART,
             &[(
                 "Failed to restart ngnix.service: Unit ngnix.service not found.",
@@ -98,25 +121,9 @@ fn failed(theme: &Theme) -> Element<'static, Message> {
     )
 }
 
-/// A setting row led by a mark.
-fn setting_row_lead(
-    lead: Element<'static, Message>,
-    title: &'static str,
-    description: Option<&'static str>,
-    control: impl Into<Element<'static, Message>>,
-) -> Element<'static, Message> {
-    row![
-        lead,
-        container(setting_row(title, description, control)).width(Length::Fill)
-    ]
-    .spacing(tokens::space::MD)
-    .align_y(alignment::Vertical::Center)
-    .into()
-}
-
 /// The title bar of a window with one session in front, AI on: the
-/// sparkle opens the Answers page and stays lit while it is open.
-fn chrome(side_open: bool) -> Element<'static, Message> {
+/// sparkle opens Ask and stays lit while an AI block is open.
+fn chrome(ai_open: bool) -> Element<'static, Message> {
     let safe = ChromeTab::new("Personal", Message::Noop)
         .icon(Icon::Safe)
         .menu(|_| Message::Noop, false)
@@ -139,12 +146,7 @@ fn chrome(side_open: bool) -> Element<'static, Message> {
         filler: Box::new(|free| free),
         trailing: Some(
             row![
-                chrome_toggle(
-                    Icon::Sparkle,
-                    "AI · On this Mac  ⌘I",
-                    side_open,
-                    Message::Noop
-                ),
+                chrome_toggle(Icon::Sparkle, "Ask AI  ⌘I", ai_open, Message::Noop),
                 chrome_toggle(Icon::SidePanel, "Side panel  ⌘.", false, Message::Noop),
                 chrome_icon(Icon::Settings, "Settings  ⌘,", Message::Noop),
             ]
@@ -163,75 +165,23 @@ fn chrome(side_open: bool) -> Element<'static, Message> {
     .into()
 }
 
-/// The panel's pages, with Answers added.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Host,
-    Snippets,
-    Theme,
-    Answers,
-}
-
-const SIDE_TABS: &[PanelTab<'static, Side>] = &[
-    PanelTab {
-        value: Side::Answers,
-        icon: Icon::Sparkle,
-        label: "AI",
-    },
-    PanelTab {
-        value: Side::Host,
-        icon: Icon::Info,
-        label: "Host",
-    },
-    PanelTab {
-        value: Side::Snippets,
-        icon: Icon::Snippet,
-        label: "Snippets",
-    },
-    PanelTab {
-        value: Side::Theme,
-        icon: Icon::Palette,
-        label: "Theme",
-    },
-];
-
-fn answers_page(items: Vec<Element<'static, Message>>) -> Element<'static, Message> {
-    side_panel(
-        SIDE_TABS,
-        Side::Answers,
-        |_| Message::Noop,
-        panel_section("AI", None, column(items).spacing(tokens::space::LG)),
-    )
-}
-
-/// A whole window: the title bar, the session (its terminal and what
-/// sits under it), and the Answers page when given.
+/// A whole window: the title bar, then the session: its terminal and,
+/// docked under it, what sits there (an AI block, the failed line).
 fn window(
-    side: Option<Element<'static, Message>>,
     terminal: Element<'static, Message>,
     under: Option<Element<'static, Message>>,
+    ai_open: bool,
 ) -> Element<'static, Message> {
-    let side_open = side.is_some();
-    let mut pane = column![pane_frame(terminal, true)].spacing(tokens::space::MD);
+    let mut pane = column![pane_frame(terminal, true)].spacing(tokens::space::SM);
     if let Some(u) = under {
         pane = pane.push(u);
     }
-    let mut body = row![
+    container(column![
+        container(chrome(ai_open)).height(tokens::layout::CHROME_HEIGHT),
         container(pane)
             .padding(tokens::space::MD)
             .width(Length::Fill)
             .height(Length::Fill)
-    ];
-    if let Some(s) = side {
-        body = body.push(
-            container(s)
-                .padding(tokens::inset::SIDE_PANEL)
-                .height(Length::Fill),
-        );
-    }
-    container(column![
-        container(chrome(side_open)).height(tokens::layout::CHROME_HEIGHT),
-        body.height(Length::Fill)
     ])
     .width(Length::Fill)
     .height(Length::Fill)
@@ -285,14 +235,12 @@ fn picks() -> Vec<(&'static str, Message)> {
 
 fn ask(
     theme: &Theme,
-    look: AiLook,
     t: f32,
     query: &'static str,
     state: AskState<'static, Message>,
 ) -> Element<'static, Message> {
     AskBar {
         id: "ai-ask",
-        look,
         t,
         query,
         state,
@@ -304,47 +252,45 @@ fn ask(
     .view(theme)
 }
 
-const EXPLAINED: &str = "The API gave up waiting for `billing-svc`: three tries, each cut off after 30 seconds.\n\nThe slow query warning just before is separate. Check whether `billing-svc` is running and reachable from this host, for example with `curl -sS billing-svc/health`.";
+const EXPLAINED: &str = "The API gave up waiting for `billing-svc`: three tries, each cut off after 30 seconds. `systemctl` above shows why: `billing-svc` is inactive.\n\nStart it with `sudo systemctl start billing-svc`, then watch this log for a `200` on the next charge. The slow query warning just before is unrelated.";
 
-const STREAMED: &str = "The API gave up waiting for `billing-svc`: three tries, each cut off after 30 seconds. The slow query warning";
+const STREAMED: &str = "The API gave up waiting for `billing-svc`: three tries, each cut off after 30 seconds. `systemctl` above shows why: `billing-svc` is ina";
 
 const SENT: &str = "12:04:55 ERROR upstream timed out: billing-svc\n12:04:55 ERROR POST https://billing.internal/v1/charge\n  Authorization: Bearer ‹secret›\n  X-Request-Id: 7f3a9c1e-55d0-4c2b-9e61-0b8d2f4a7c19\n12:04:55 ERROR retry 3/3 failed after 30000ms";
 
-const SELECTION: &str =
-    "12:04:55 ERROR upstream timed out: billing-svc\n12:04:55 ERROR retry 3/3 failed after 30000ms";
-
-const FAILED_CMD: &str = "$ sudo systemctl restart ngnix\nUnit ngnix.service not found.";
+const SELECTED: &str = "4 lines of output";
+const FAILED_CMD: &str = "sudo systemctl restart ngnix";
 
 fn exchange(
     theme: &Theme,
-    look: AiLook,
+    t: f32,
     kind: CardKind,
     source: &'static str,
     body: CardBody<'static, Message>,
 ) -> Element<'static, Message> {
     Exchange {
         kind,
-        look,
-        t: STILL,
+        t,
         about: match kind {
-            CardKind::Explain => SELECTION,
+            CardKind::Explain => SELECTED,
             CardKind::Fix => FAILED_CMD,
         },
         source,
         cut: None,
         body,
+        on_close: Message::Noop,
     }
     .view(theme)
 }
 
-fn fixed(theme: &Theme, look: AiLook) -> Element<'static, Message> {
+fn fixed(theme: &Theme) -> Element<'static, Message> {
     exchange(
         theme,
-        look,
+        STILL,
         CardKind::Fix,
         "On this Mac",
         CardBody::Fixed {
-            text: "There is no unit called `ngnix`: the name is misspelled. The service is `nginx`.",
+            text: "There is no unit called `ngnix`: the name is misspelled. The service is `nginx`, and its configuration test above passed.",
             command: CommandAnswer {
                 line: "sudo systemctl restart nginx",
                 note: "Restarts the nginx service.",
@@ -358,10 +304,10 @@ fn fixed(theme: &Theme, look: AiLook) -> Element<'static, Message> {
     )
 }
 
-fn streaming_now(theme: &Theme, look: AiLook) -> Element<'static, Message> {
+fn streaming_now(theme: &Theme, t: f32) -> Element<'static, Message> {
     exchange(
         theme,
-        look,
+        t,
         CardKind::Explain,
         "On this Mac",
         CardBody::Streaming {
@@ -372,118 +318,104 @@ fn streaming_now(theme: &Theme, look: AiLook) -> Element<'static, Message> {
     )
 }
 
-fn preview(theme: &Theme, look: AiLook) -> Element<'static, Message> {
+fn waiting(theme: &Theme, t: f32, kind: CardKind) -> Element<'static, Message> {
     exchange(
         theme,
-        look,
+        t,
+        kind,
+        "On this Mac",
+        CardBody::Streaming {
+            text: "",
+            since: 0.0,
+            on_stop: Message::Noop,
+        },
+    )
+}
+
+fn explained(theme: &Theme) -> Element<'static, Message> {
+    exchange(
+        theme,
+        STILL,
+        CardKind::Explain,
+        "On this Mac",
+        CardBody::Explained {
+            text: EXPLAINED,
+            on_copy: Message::Noop,
+        },
+    )
+}
+
+fn preview(theme: &Theme) -> Element<'static, Message> {
+    exchange(
+        theme,
+        STILL,
         CardKind::Explain,
         "Anthropic",
         CardBody::Preview {
             text: SENT,
             mark: MARK,
             counts: "5 lines · 1 secret masked",
-            to: "Sends to Anthropic",
+            to: "Sends this to Anthropic",
             on_send: Message::Noop,
             on_cancel: Message::Noop,
         },
     )
 }
 
-fn empty(look: AiLook) -> Element<'static, Message> {
-    starters(
-        look,
-        "Ask about this session",
-        "Select output and choose Explain, or ask for a command with ⌘I. Answers stay on this Mac.",
-        picks(),
-    )
-}
-
-/// The windows the review sheet shows, by file name, in `look`.
-pub fn windows(theme: &Theme, look: AiLook) -> Vec<(&'static str, Element<'static, Message>)> {
+/// The windows the review sheet shows, by file name.
+pub fn windows(theme: &Theme) -> Vec<(&'static str, Element<'static, Message>)> {
     let t = STILL;
+    let w = |under: Element<'static, Message>| window(work(theme), Some(under), true);
+    let f = |under: Element<'static, Message>| window(failed(theme), Some(under), true);
     vec![
         (
             "ask-typing",
-            window(
-                None,
-                work(theme),
-                Some(ask(theme, look, t, "", AskState::Typing { picks: picks() })),
-            ),
+            w(ask(theme, t, "", AskState::Typing { picks: picks() })),
         ),
         (
             "ask-thinking",
-            window(
-                None,
-                work(theme),
-                Some(ask(
-                    theme,
-                    look,
-                    t,
-                    "what's using port 8080",
-                    AskState::Thinking {
-                        on_stop: Message::Noop,
-                    },
-                )),
-            ),
+            w(ask(
+                theme,
+                t,
+                "what's using port 8080",
+                AskState::Thinking {
+                    on_stop: Message::Noop,
+                },
+            )),
         ),
         (
             "ask-answer",
-            window(
-                None,
-                work(theme),
-                Some(ask(
-                    theme,
-                    look,
-                    t,
-                    "restart nginx and show if it came back",
-                    AskState::Answer(restart_nginx()),
-                )),
-            ),
+            w(ask(
+                theme,
+                t,
+                "restart nginx and show if it came back",
+                AskState::Answer(restart_nginx()),
+            )),
         ),
         (
             "ask-danger",
-            window(
-                None,
-                work(theme),
-                Some(ask(
-                    theme,
-                    look,
-                    t,
-                    "free up disk space from docker",
-                    AskState::Answer(prune()),
-                )),
-            ),
+            w(ask(
+                theme,
+                t,
+                "free up disk space from docker",
+                AskState::Answer(prune()),
+            )),
         ),
         (
-            "fix",
+            "fix-offer",
             window(
-                Some(answers_page(vec![fixed(theme, look)])),
                 failed(theme),
                 Some(failed_line(5, Some(Message::Noop), Message::Noop)),
+                false,
             ),
         ),
-        (
-            "explain",
-            window(
-                Some(answers_page(vec![streaming_now(theme, look)])),
-                work(theme),
-                None,
-            ),
-        ),
-        (
-            "preview",
-            window(
-                Some(answers_page(vec![preview(theme, look)])),
-                work(theme),
-                None,
-            ),
-        ),
-        (
-            "empty",
-            window(Some(answers_page(vec![empty(look)])), work(theme), None),
-        ),
-        ("settings", settings_window(theme, look, Model::OnDevice)),
-        ("settings-cloud", settings_window(theme, look, Model::Cloud)),
+        ("fix-thinking", f(waiting(theme, t, CardKind::Fix))),
+        ("fix", f(fixed(theme))),
+        ("explain-streaming", w(streaming_now(theme, t))),
+        ("explain", w(explained(theme))),
+        ("preview", w(preview(theme))),
+        ("settings", settings_window(theme, Model::OnDevice)),
+        ("settings-cloud", settings_window(theme, Model::Cloud)),
     ]
 }
 
@@ -504,12 +436,11 @@ const MODELS: [&str; 4] = [
     "OpenAI-compatible",
 ];
 
-fn settings_body(look: AiLook, model: Model) -> Element<'static, Message> {
+fn settings_body(model: Model) -> Element<'static, Message> {
     let on = model != Model::Off;
     let main = settings_group(
         "Assistance",
-        [setting_row_lead(
-            assistant_mark(look, tokens::ai::MARK, 0.0, false),
+        [setting_row(
             "AI assistance",
             Some(
                 "Explain output, fix failed commands and ask for commands. Nothing runs without you.",
@@ -608,12 +539,12 @@ fn settings_body(look: AiLook, model: Model) -> Element<'static, Message> {
 const SETTINGS_LINE: &str = "Explain, fix and ask, with the model you choose";
 
 /// Settings › AI over a session window.
-fn settings_window(theme: &Theme, look: AiLook, model: Model) -> Element<'static, Message> {
+fn settings_window(theme: &Theme, model: Model) -> Element<'static, Message> {
     dialog::over(
-        window(None, work(theme), None),
+        window(work(theme), None, false),
         2,
         SETTINGS_LINE,
-        settings_body(look, model),
+        settings_body(model),
     )
 }
 
@@ -635,43 +566,49 @@ fn sized(e: Element<'static, Message>) -> Element<'static, Message> {
         .into()
 }
 
-/// Motion as frames: the thinking bar every 0.3 s over one breath.
-fn frames(theme: &Theme, look: AiLook) -> Element<'static, Message> {
-    column((0..6).map(|k| {
-        let t = k as f32 * 0.3;
+/// Motion as frames: a working block every 0.2 s over one pass of the
+/// progress line.
+fn frames(theme: &Theme) -> Element<'static, Message> {
+    column((0..7).map(|k| {
+        let t = k as f32 * 0.2;
         row![
             container(typography::small(format!("{t:.1} s"))).width(tokens::field::INLINE),
-            ask(
-                theme,
-                look,
+            ai_block(
                 t,
-                "what's using port 8080",
-                AskState::Thinking {
-                    on_stop: Message::Noop,
-                },
+                false,
+                true,
+                row![
+                    typography::label("Why did this fail?").class(TextClass::Primary),
+                    attached(FAILED_CMD, true),
+                    space::horizontal(),
+                    thinking(theme, t, "Thinking"),
+                ]
+                .spacing(tokens::space::SM)
+                .align_y(alignment::Vertical::Center),
+                None,
             ),
         ]
         .spacing(tokens::space::MD)
         .align_y(alignment::Vertical::Center)
         .into()
     }))
-    .spacing(tokens::space::XL)
+    .spacing(tokens::space::MD)
     .into()
 }
 
-/// The parts, state by state, in `look`.
-pub fn parts(theme: &Theme, look: AiLook) -> Element<'static, Message> {
+/// The parts, state by state.
+pub fn page(theme: &Theme) -> Element<'static, Message> {
     let t = STILL;
-    let narrow = |e: Element<'static, Message>| -> Element<'static, Message> {
-        container(e)
-            .width(tokens::layout::SIDE_PANEL_WIDTH - 2.0 * tokens::space::LG)
-            .into()
-    };
     let asks = column![
-        ask(theme, look, t, "", AskState::Typing { picks: picks() }),
+        ask(theme, t, "", AskState::Typing { picks: picks() }),
         ask(
             theme,
-            look,
+            t,
+            "what's using port 8080",
+            AskState::Typing { picks: picks() }
+        ),
+        ask(
+            theme,
             t,
             "what's using port 8080",
             AskState::Thinking {
@@ -680,21 +617,18 @@ pub fn parts(theme: &Theme, look: AiLook) -> Element<'static, Message> {
         ),
         ask(
             theme,
-            look,
             t,
             "what's using port 8080",
             AskState::Answer(listening())
         ),
         ask(
             theme,
-            look,
             t,
             "free up disk space from docker",
             AskState::Answer(prune())
         ),
         ask(
             theme,
-            look,
             t,
             "what's using port 8080",
             AskState::Failed {
@@ -704,90 +638,45 @@ pub fn parts(theme: &Theme, look: AiLook) -> Element<'static, Message> {
         ),
         ask(
             theme,
-            look,
             t,
             "what's using port 8080",
             AskState::Preview {
-                sends: "Sends: your words, the host's OS and shell · to Anthropic",
+                sends: "Sends your words and the host's OS and shell to Anthropic",
                 on_send: Message::Noop,
                 on_cancel: Message::Noop
             }
         ),
     ]
-    .spacing(tokens::space::XL);
+    .spacing(tokens::space::LG);
 
-    let thread = row![
-        narrow(
-            column![
-                exchange(
-                    theme,
-                    look,
-                    CardKind::Explain,
-                    "On this Mac",
-                    CardBody::Streaming {
-                        text: "",
-                        since: 0.0,
-                        on_stop: Message::Noop
-                    }
-                ),
-                streaming_now(theme, look),
-                exchange(
-                    theme,
-                    look,
-                    CardKind::Explain,
-                    "On this Mac",
-                    CardBody::Explained {
-                        text: EXPLAINED,
-                        on_copy: Message::Noop
-                    }
-                ),
-            ]
-            .spacing(tokens::space::LG)
-            .into()
+    let exchanges = column![
+        waiting(theme, t, CardKind::Explain),
+        streaming_now(theme, t),
+        explained(theme),
+        fixed(theme),
+        preview(theme),
+        exchange(
+            theme,
+            t,
+            CardKind::Explain,
+            "Local server",
+            CardBody::Failed {
+                message: "Can't reach the model. Check the connection or the server address.",
+                on_retry: Message::Noop
+            }
         ),
-        narrow(
-            column![
-                fixed(theme, look),
-                exchange(
-                    theme,
-                    look,
-                    CardKind::Explain,
-                    "Local server",
-                    CardBody::Failed {
-                        message: "Can't reach the model. Check the connection or the server address.",
-                        on_retry: Message::Noop
-                    }
-                ),
-                Exchange {
-                    kind: CardKind::Fix,
-                    look,
-                    t,
-                    about: FAILED_CMD,
-                    source: "On this Mac",
-                    cut: Some("only the last 120 lines were sent"),
-                    body: CardBody::Closed,
-                }
-                .view(theme),
-            ]
-            .spacing(tokens::space::LG)
-            .into()
-        ),
-        narrow(
-            column![preview(theme, look), empty(look)]
-                .spacing(tokens::space::XL)
-                .into()
-        ),
+        Exchange {
+            kind: CardKind::Fix,
+            t,
+            about: FAILED_CMD,
+            source: "On this Mac",
+            cut: Some("Only the last 120 lines were sent."),
+            body: CardBody::Closed,
+            on_close: Message::Noop,
+        }
+        .view(theme),
     ]
-    .spacing(tokens::space::XL);
-
-    let marks = row![
-        assistant_mark(look, tokens::ai::MARK, t, false),
-        assistant_mark(look, tokens::ai::MARK, t, true),
-        assistant_mark(look, tokens::ai::MARK_LARGE, t, false),
-        thinking(theme, t, "Thinking"),
-    ]
-    .spacing(tokens::space::XL)
-    .align_y(alignment::Vertical::Center);
+    .spacing(tokens::space::LG);
 
     let menus = row![
         menu(vec![
@@ -826,14 +715,15 @@ pub fn parts(theme: &Theme, look: AiLook) -> Element<'static, Message> {
             typography::small("A host set to never send: shown, never pressable."),
         ]
         .spacing(tokens::space::SM),
-        narrow(form_section(
+        container(form_section(
             Some("AI"),
             compact_setting_row(
                 "Never send to AI",
                 Some("This host's output stays out of Explain, Suggest a fix and Ask."),
                 switch(true, |_| Message::Noop),
             ),
-        )),
+        ))
+        .width(tokens::layout::SIDE_PANEL_WIDTH),
     ]
     .spacing(tokens::space::XL);
 
@@ -847,53 +737,19 @@ pub fn parts(theme: &Theme, look: AiLook) -> Element<'static, Message> {
         .unwrap_or_else(|| space().into()),
         failed_line(127, Some(Message::Noop), Message::Noop),
         failed_line(1, None, Message::Noop),
+        ai_progress::<Message>(t, true),
     ]
     .spacing(tokens::space::MD);
 
     column![
-        demo(
-            "THE MARK, LIT WHILE WORKING, LARGE, AND THINKING",
-            on(Box_::App, marks.into())
-        ),
-        demo(
-            "ASK: TYPING WITH SUGGESTIONS, THINKING, SAFE, CAN'T BE UNDONE, FAILED, CLOUD PREVIEW",
-            on(Box_::App, asks.into())
-        ),
-        demo(
-            "MOTION: THE THINKING BAR EVERY 0.3 S",
-            on(Box_::App, frames(theme, look))
-        ),
-        demo(
-            "ANSWERS: THINKING, STREAMING, EXPLAINED · FIXED, FAILED, CLOSED · PREVIEW, EMPTY",
-            on(Box_::SidePanel, thread.into())
-        ),
-        demo("RISK AND A FAILED COMMAND", badges),
+        demo("ASK: EMPTY WITH SUGGESTIONS, TYPED, THINKING, SAFE, CAN'T BE UNDONE, FAILED, CLOUD PREVIEW", on(Box_::App, asks.into())),
+        demo("EXPLAIN AND FIX: THINKING, STREAMING, EXPLAINED, FIXED, CLOUD PREVIEW, FAILED, CLOSED", on(Box_::App, exchanges.into())),
+        demo("MOTION: A WORKING BLOCK EVERY 0.2 S", on(Box_::App, frames(theme))),
+        demo("RISK, A FAILED COMMAND, THE PROGRESS LINE", badges),
         demo("THE TERMINAL'S MENU AND THE HOST'S SWITCH", menus),
-        demo(
-            "SETTINGS › AI: OFF",
-            sized(settings_window(theme, look, Model::Off))
-        ),
-        demo(
-            "SETTINGS › AI: ON THIS MAC, STILL DOWNLOADING",
-            sized(settings_window(theme, look, Model::Preparing))
-        ),
-        demo(
-            "SETTINGS › AI: A CLOUD MODEL",
-            sized(settings_window(theme, look, Model::Cloud))
-        ),
-    ]
-    .spacing(tokens::space::XL)
-    .into()
-}
-
-/// The page: both directions, one after the other.
-pub fn page(theme: &Theme) -> Element<'static, Message> {
-    column![
-        typography::title("Aurora: a turning Sapphire-to-Iris ring and a wide glow"),
-        parts(theme, AiLook::Aurora),
-        rule::horizontal(1),
-        typography::title("Halo: a Sapphire ring and a close glow"),
-        parts(theme, AiLook::Halo),
+        demo("SETTINGS › AI: OFF", sized(settings_window(theme, Model::Off))),
+        demo("SETTINGS › AI: ON THIS MAC, STILL DOWNLOADING", sized(settings_window(theme, Model::Preparing))),
+        demo("SETTINGS › AI: A CLOUD MODEL", sized(settings_window(theme, Model::Cloud))),
     ]
     .spacing(tokens::space::XL)
     .into()

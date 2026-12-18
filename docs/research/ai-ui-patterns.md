@@ -1,62 +1,47 @@
-# AI in the interface: the established patterns, and Tero's choice
+# AI in a terminal: what polished tools do, and Tero's choice
 
-How tools built around a model usually show it, with the principles
-only. No assets, layouts or wording are taken from any product. Each Tero
-feature is then mapped to a pattern. The plan is in
-[../design/ai-v0.2.md](../design/ai-v0.2.md), and the parts are in
-design-system.md under "AI layer".
+Principles only, from looking at how terminals and editors with
+built-in models present them. No assets, layouts, values or wording are
+taken from any product. The plan is in
+[../design/ai-v0.2.md](../design/ai-v0.2.md); the parts are in
+design-system.md, "AI layer".
 
-Round 1 (2026-12-18) kept AI surfaces flat. Nafish rejected it: it lacked
-the light and bubbles people know from AI tools. Round 2 adds an AI
-layer, scoped to AI surfaces only.
+## History
 
-## What AI surfaces commonly look like
+- **Round 1 (2026-12-18):** flat cards in the side panel. Rejected as not
+  looking like an AI tool.
+- **Round 2:** a glowing gradient ring, chat bubbles, a gradient avatar.
+  Rejected as ugly.
+- **Round 3:** this note. The tools that feel polished turned out to use
+  almost none of round 2's effects.
 
-| Pattern | How it is drawn | Why it works |
-| --- | --- | --- |
-| **Lit prompt bar** | A rounded bar with a gradient ring, often turning slowly. A soft glow lights while the assistant thinks or replies, then fades. | It says "the assistant is here and working" without words, and it ties the waiting to the place the answer will land. |
-| **Glow as a signal** | Light on the edge of a container, kept narrow so content keeps its contrast. | Design systems that use it warn that a glow can read as focus or as an active field. So it is kept to AI surfaces, and only while working. |
-| **AI colour** | One or two hues set aside for AI (often blue into violet), on rings, marks and icons, but not on buttons. | People learn to see "this is AI" at a glance. Keeping it off buttons stops it competing with the accent. |
-| **Assistant mark** | A small round avatar, usually a sparkle on a gradient, beside each answer. | It names who is speaking, the way an avatar does in a chat. |
-| **Bubbles** | The person's words at the right on a tint; the answer at the left, beside the mark; the corner nearest the speaker tucked in. | Who said what is clear without labels. |
-| **Thinking state** | Pulsing dots, a shimmer passing over a word, or both. | It shows that work is happening before any text exists. |
-| **Streaming reveal** | Words appear as they come, the newest fading in, with a caret, and a Stop button. | Answers feel immediate, and can be stopped. |
-| **Suggestion chips** | Pills with ready-made requests in an empty state or under the field. | They show what can be asked, with one press. |
-| **Result block with actions** | Code or a command in monospace, with Copy and Insert on it. | The answer is something to use, not only to read. |
-| **What is sent** | The text that will leave the device, shown before sending, with sensitive parts marked. | It builds trust when a cloud model is used. |
-| **Reduced motion** | Non-essential movement is removed, not only slowed. | It is needed for accessibility. The light can stay; the movement goes. |
+## What the polished tools have in common
 
-## Tero's choices
+| Observation | What it means for Tero |
+| --- | --- |
+| **AI output lives in the terminal's flow,** as blocks the same width as the terminal, not in a side chat. | Answers dock under the terminal, full width, next to the prompt they are about. |
+| **No chat bubbles for the answer.** The person's request is one line; the answer is plain text under it, set off by position and a small mark in the gutter. | The first line of the block is the request; the answer is under it, lined up after the mark. |
+| **No glow and no gradient.** Mode is shown by a hairline in the accent, or a small mark. Status uses the same red or green bars as ordinary output. | The block has a hairline edge, accent only while it has the keyboard. |
+| **One small mark,** at the size of the text around it, in a fixed column. | The sparkle at icon size, in the accent, at the start of the block. |
+| **Commands sit in a dark well,** in the terminal font, with a few actions and their keys. Running always needs a person's yes. | The command well, Copy, and Put at prompt (typed, never run). |
+| **Waiting is quiet:** a muted line ("Thinking…", or a thin moving line), never a spinner overlay. | A 2 px line crossing the block's top edge, and "Thinking" with a band of light. |
+| **Context is a chip:** what is attached (a command, some lines) is a small token next to the request. | "sudo systemctl restart ngnix" or "4 lines of output" in a quiet chip. |
+| **Controls appear when relevant.** The default input is a clean terminal; AI controls show once AI is in use. | The block appears only when asked for. The empty Ask shows three suggestions. |
+| **Density.** Text at body size, tight line spacing, small gaps, actions aligned to one edge. | The same type scale and 4 px spacing as the rest of Tero. |
 
-| Tero feature | Pattern | How |
-| --- | --- | --- |
-| **Ask** (⌘I) | Lit prompt bar | Docked under the terminal, with the mark at the left and suggestion chips under an empty field. The ring lights while typing and thinking, and the glow breathes while it waits. The answer opens above the field. |
-| **The command answer** | Result block with actions | The command in the terminal font, one sentence, the risk badge from Tero's rules, then Edit, Copy and Put at prompt (typed, never run). In a narrow bubble the command wraps, so nothing is hidden. |
-| **Explain, Suggest a fix** | Bubbles on the side panel's AI page | The request and the text it was about at the right. The answer at the left beside the mark, which is lit while it streams. |
-| **Thinking** | Dots and shimmer | Three dots in the AI colours rising in turn, and light passing over "Thinking". |
-| **Streaming** | Reveal with a caret, and Stop | The newest letters fade in over 0.18 s. |
-| **Empty AI page** | Starters | The large mark, one line on what can be asked, and three chips. |
-| **What is sent** | Preview card | Shown before anything goes to a cloud model. It is Tero's own card, not a bubble, because nothing has been sent yet. |
-| **AI is on** | The sparkle in the title bar | It opens the AI page and stays lit while that page is open. The tooltip says where text goes. |
-| **Settings › AI** | Model picker | The mark leads the switch. Where text goes is a plain line. |
+What made round 2 look cheap, point by point:
 
-## Two directions to choose from
-
-- **Aurora:** a Sapphire-to-Iris ring that turns once every 6 s. It has
-  two glows, Sapphire close and Iris wide, and a gradient mark. It is the
-  most recognisably "AI", and the boldest.
-- **Halo:** a solid Sapphire ring with a close glow, and the mark on the
-  accent tint. It is calmer, and nearer the rest of Tero.
-
-**Recommendation: Aurora.** It is what was asked for (visible light and
-life). The light only shows while AI is working, so it never sits on
-screen at rest. Its second hue sits next to Sapphire, so it reads as one
-light, not a new brand colour.
+1. **The glow** blurred into the terminal and other blocks, muddy in Day.
+2. **Gradient ring and avatar** added a second colour with no meaning.
+3. **Bubbles** squeezed answers into a narrow panel. Commands wrapped,
+   and the text was far from the prompt it was about.
+4. **Three kinds of motion** at once (ring, glow, dots) where one says
+   "working".
+5. **Uneven density:** a 24 px avatar beside 13 px text, and big empty
+   pills for suggestions.
+6. **Placeholder-looking requests:** sent text in the muted field colour.
 
 ## Not used
 
 - **Ghost text in the terminal.** The shell owns the line being typed.
-- **Gradient text.** It is common for an assistant's name, but it costs
-  contrast. Tero keeps text solid and puts the gradient on the mark.
-- **A long chat history.** Each request is one action. The AI page keeps
-  this session's exchanges only.
+- **A long chat history on screen.** Each request is one action.

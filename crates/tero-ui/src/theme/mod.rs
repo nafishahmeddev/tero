@@ -109,11 +109,6 @@ impl Theme {
         self.mode == Mode::Dark
     }
 
-    /// The AI layer's colours (only AI surfaces wear them).
-    pub fn ai(&self) -> ai::AiColors {
-        ai::AiColors::new(self.colors.accent.solid, self.is_dark())
-    }
-
     /// Solid, soft-background and on-colour for a [`Tone`].
     pub fn tone(&self, tone: Tone) -> ToneColors {
         let c = &self.colors;
