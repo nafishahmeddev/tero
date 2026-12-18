@@ -3,6 +3,7 @@
 //! Every component returns an [`Element`](crate::Element) (or a builder that
 //! converts into one) so screens read like a declarative layout.
 
+pub mod ai;
 mod anchor;
 mod answer;
 mod avatar;
@@ -69,10 +70,13 @@ mod tooltip;
 mod transfer;
 pub mod typography;
 
+pub use ai::{
+    ai_ring, assistant_mark, bubble_mine, bubble_theirs, starters, streaming, suggestion, thinking,
+};
 pub use anchor::anchor;
 pub use answer::{
-    AnswerCard, AskBar, AskState, CardBody, CardKind, CommandAnswer, Destination, Risk,
-    failed_line, prose, risk_line, sent_text,
+    AskBar, AskState, CardBody, CardKind, CommandAnswer, Destination, Exchange, Risk, failed_line,
+    prose, risk_line, sent_text,
 };
 pub use avatar::{AvatarSize, avatar};
 pub use badge::{badge, chip, pill, status};

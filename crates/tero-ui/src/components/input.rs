@@ -17,6 +17,9 @@ pub struct TextField<'a, M> {
     secure: bool,
     mono: bool,
     tall: bool,
+    /// No frame of its own: the surface around it draws one (the AI
+    /// prompt bar).
+    bare: bool,
     help: Option<&'a str>,
     error: Option<&'a str>,
     on_input: Option<Box<dyn Fn(String) -> M + 'a>>,
@@ -38,6 +41,7 @@ impl<'a, M: Clone + 'a> TextField<'a, M> {
             secure: false,
             mono: false,
             tall: false,
+            bare: false,
             help: None,
             error: None,
             on_input: None,
@@ -67,6 +71,11 @@ impl<'a, M: Clone + 'a> TextField<'a, M> {
     }
     pub fn mono(mut self) -> Self {
         self.mono = true;
+        self
+    }
+    /// Drawn without its own frame, inside a surface that has one.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
     /// The roomier field used in side-pane forms.
@@ -141,6 +150,8 @@ impl<'a, M: Clone + 'a> From<TextField<'a, M>> for Element<'a, M> {
             .padding(padding)
             .class(if f.error.is_some() {
                 Class::Invalid
+            } else if f.bare {
+                Class::Bare
             } else {
                 Class::Default
             });

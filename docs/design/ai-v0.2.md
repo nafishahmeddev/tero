@@ -199,7 +199,7 @@ asking".
 All the parts below go into `tero-ui` first, with a gallery page, and
 use tokens and theme roles only.
 
-### 1. Settings › AI (a new section after Terminal, icon `book-open`)
+### 1. Settings › AI (a new section after Terminal, icon `sparkles`)
 
 | Row | Control | States |
 | --- | --- | --- |
@@ -215,12 +215,11 @@ use tokens and theme roles only.
 
 ### 2. The AI mark in the title bar
 
-While AI is on, a small mark sits beside the gear showing where text
-goes: `laptop` for On this Mac, `server` for a local server, `cloud` for a
-service. Its tooltip reads "AI is on · On this Mac". Clicking it opens
-Settings › AI. While AI is off, there is no mark. No sparkle or magic
-icon is used anywhere (design system, "No generic look"; patterns in
-docs/research/ai-ui-patterns.md).
+While AI is on, a sparkle sits in the title bar before the side-panel
+button. It opens the side panel on its AI page, and stays lit while that
+page is open. Its tooltip reads "AI · On this Mac  ⌘I". While AI is off,
+it is not shown. How it looks follows the AI layer
+(design-system.md).
 
 ### 3. Host editor › "AI" row
 
@@ -233,8 +232,8 @@ sessions is off, with the reason given (see below).
 
 | Where | Item | Enabled when | Otherwise |
 | --- | --- | --- | --- |
-| Terminal context menu | **Explain** (`book-open`) | Text is selected | Hidden with no selection |
-| Terminal context menu | **Suggest a fix** (`square-terminal`) | Text is selected | Hidden |
+| Terminal context menu | **Explain** (`sparkles`) | Text is selected | Hidden with no selection |
+| Terminal context menu | **Suggest a fix** (`sparkles`) | Text is selected | Hidden |
 | Under the terminal, where "Session ended" shows | Line: **"Command failed · Exit n"**, then **Suggest a fix** and a dismiss × | Shell marks reported a non-zero exit for the last command. It clears when the next command starts. | Not shown |
 | Keyboard | **Ask** ⌘I (macOS), Ctrl+Shift+I (Windows and Linux) | A live session is in front | The shortcut does nothing; Settings › Shortcuts lists it |
 | All of the above, on a "Never send" host | Shown but disabled | | Tooltip: "This host is set to never send output to AI" |
@@ -267,7 +266,7 @@ The answer opens above the field, so the field keeps its place.
 
 ### 6. Explain and Fix cards (the side panel)
 
-They use a new side-panel page, **Answers** (`book-open`), beside Host,
+They use a new side-panel page, **AI** (`sparkles`, first in the strip), beside Host,
 Snippets and Look. It opens by itself when Explain or Fix starts.
 
 - **Header:**
@@ -398,5 +397,6 @@ this plan is corrected before design starts.
   - the context menu items, enabled and disabled;
   - the failed-command line under the terminal;
   - the Ask bar in all five states, with each badge level;
-  - the Answers page with the preview, streaming, a fix result, an error and history.
+  - the AI page as bubbles: preview, thinking, streaming, a fix result, an error, closed, and the empty page with starters;
+  - motion as frames (the thinking bar every 0.3 s), in both directions under review (Aurora, Halo).
 - The whole app on mock data with these screens, for review before any logic.

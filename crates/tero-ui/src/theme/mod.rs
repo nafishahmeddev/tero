@@ -4,6 +4,7 @@
 //! (`surface_2`, `text_muted`, `accent_soft`...). Swapping themes therefore
 //! re-skins the whole app.
 
+pub mod ai;
 pub mod brand;
 mod chrome;
 mod palette;
@@ -106,6 +107,11 @@ impl Theme {
 
     pub fn is_dark(&self) -> bool {
         self.mode == Mode::Dark
+    }
+
+    /// The AI layer's colours (only AI surfaces wear them).
+    pub fn ai(&self) -> ai::AiColors {
+        ai::AiColors::new(self.colors.accent.solid, self.is_dark())
     }
 
     /// Solid, soft-background and on-colour for a [`Tone`].

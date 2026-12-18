@@ -92,17 +92,25 @@ pub fn ai(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     for (name, dark) in [("night", true), ("day", false)] {
         let theme = Theme::new(dark);
         for size in sizes {
-            for (shot, window) in crate::pages::ai::windows(&theme) {
-                let (frame, report) = canvas.draw(window, size, scale, &theme);
-                if !report.spills.is_empty() {
-                    eprintln!("{shot} {name} {}: spills {:?}", size.width, report.spills);
+            for (look, tag) in [
+                (tero_ui::theme::ai::AiLook::Aurora, "aurora"),
+                (tero_ui::theme::ai::AiLook::Halo, "halo"),
+            ] {
+                for (shot, window) in crate::pages::ai::windows(&theme, look) {
+                    let (frame, report) = canvas.draw(window, size, scale, &theme);
+                    if !report.spills.is_empty() {
+                        eprintln!(
+                            "{tag} {shot} {name} {}: spills {:?}",
+                            size.width, report.spills
+                        );
+                    }
+                    let path = dir.join(format!("{tag}-{shot}-{name}-{}.png", size.width));
+                    let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
+                    let mut enc = png::Encoder::new(file, frame.size.width, frame.size.height);
+                    enc.set_color(png::ColorType::Rgba);
+                    enc.set_depth(png::BitDepth::Eight);
+                    enc.write_header()?.write_image_data(&frame.rgba)?;
                 }
-                let path = dir.join(format!("{shot}-{name}-{}.png", size.width));
-                let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
-                let mut enc = png::Encoder::new(file, frame.size.width, frame.size.height);
-                enc.set_color(png::ColorType::Rgba);
-                enc.set_depth(png::BitDepth::Eight);
-                enc.write_header()?.write_image_data(&frame.rgba)?;
             }
         }
     }

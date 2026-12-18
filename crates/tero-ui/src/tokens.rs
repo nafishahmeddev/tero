@@ -62,6 +62,54 @@ pub mod alpha {
     pub const SCENE_QUIET: f32 = 0.6;
 }
 
+/// The AI layer (docs/design-system.md, "AI layer"): the only place
+/// glow, gradient and looping motion are allowed. Times in seconds.
+pub mod ai {
+    /// The ring around a working AI surface.
+    pub const RING: f32 = 1.5;
+    /// How far the glow spreads: Aurora wide and soft, Halo close.
+    pub const GLOW_AURORA: f32 = 36.0;
+    pub const GLOW_HALO: f32 = 16.0;
+    /// Aurora's outer glow, in Iris, reaches this much further than the
+    /// Sapphire one inside it, so the light shades from blue to violet.
+    pub const AURORA_OUTER: f32 = 1.75;
+    /// The glow's strength at its peak, by mode: light glows read weaker
+    /// on a dark ground, so Night is stronger.
+    pub const GLOW_ALPHA_NIGHT: f32 = 0.7;
+    pub const GLOW_ALPHA_DAY: f32 = 0.42;
+    /// The glow breathes down to this share of its peak, never out.
+    pub const GLOW_LOW: f32 = 0.55;
+    /// The ring of an AI surface at rest: the accent, faint.
+    pub const REST_ALPHA: f32 = 0.35;
+    /// One turn of the Aurora ring's gradient: slow enough to read as
+    /// light, not as a spinner.
+    pub const RING_CYCLE: f32 = 6.0;
+    /// One breath of the glow.
+    pub const GLOW_CYCLE: f32 = 2.4;
+    /// The thinking dots: each rises and falls once per cycle.
+    pub const DOT_CYCLE: f32 = 1.2;
+    /// The dots fade down to this, never out.
+    pub const DOT_LOW: f32 = 0.25;
+    /// The shimmer's pass over "Thinking", and its width in letters.
+    pub const SHIMMER_CYCLE: f32 = 1.6;
+    pub const SHIMMER_BAND: f32 = 3.0;
+    /// A streamed character fades in over this.
+    pub const FADE_IN: f32 = 0.18;
+    /// How many of the newest streamed characters are still fading in.
+    pub const TAIL: usize = 12;
+    /// Frames per second while something AI moves; none otherwise.
+    pub const FPS: f32 = 30.0;
+    /// The assistant's mark: in a bubble's gutter, and in empty states.
+    pub const MARK: f32 = 24.0;
+    pub const MARK_LARGE: f32 = 40.0;
+    /// A thinking dot.
+    pub const DOT: f32 = 6.0;
+    /// The widest a person's own bubble gets, as a share of the thread.
+    pub const BUBBLE_SHARE: f32 = 0.85;
+    /// Inside a bubble.
+    pub const BUBBLE_PAD: [f32; 2] = [10.0, 12.0];
+}
+
 /// First run (`components::firstrun`): its column, its picture and the
 /// room between its parts, on the 4 px grid.
 pub mod firstrun {

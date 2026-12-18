@@ -194,7 +194,7 @@ impl Page {
             Page::Dialog => Icon::Settings,
             Page::Overlays => Icon::Square,
             Page::Onboarding => Icon::Safe,
-            Page::Ai => Icon::Book,
+            Page::Ai => Icon::Sparkle,
             Page::Feedback => Icon::Bell,
         }
     }

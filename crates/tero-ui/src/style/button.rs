@@ -76,6 +76,9 @@ pub enum Class {
     /// the accent's soft tint, so the one thing to do next is coloured
     /// without shouting over the field.
     Chip,
+    /// A suggested request in an AI surface: a quiet pill that takes the
+    /// accent's tint under the pointer.
+    AiChip,
 }
 
 impl Class {
@@ -83,6 +86,7 @@ impl Class {
     /// follows).
     pub fn radius(self) -> f32 {
         match self {
+            Class::AiChip => radius::FULL,
             Class::Chip
             | Class::Segment { .. }
             | Class::Row { .. }
@@ -439,6 +443,20 @@ impl Catalog for Theme {
                 } else {
                     c.accent.solid
                 },
+                ..Style::default()
+            },
+            Class::AiChip => Style {
+                background: fill(if hovered || pressed {
+                    c.accent.soft
+                } else {
+                    c.surface_2
+                }),
+                text_color: if hovered || pressed {
+                    c.accent.solid
+                } else {
+                    c.text_secondary
+                },
+                border: border::rounded(class.radius()).color(c.border).width(1),
                 ..Style::default()
             },
             Class::Soft(tone) => {

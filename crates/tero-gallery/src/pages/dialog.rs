@@ -14,7 +14,7 @@ use tero_ui::{Element, Icon, Tone, tokens};
 const SECTIONS: [(Icon, &str); 7] = [
     (Icon::Settings, "General"),
     (Icon::Terminal, "Terminal"),
-    (Icon::Book, "AI"),
+    (Icon::Sparkle, "AI"),
     (Icon::Palette, "Appearance"),
     (Icon::Command, "Shortcuts"),
     (Icon::Safe, "Safes"),

@@ -1,3 +1,4 @@
+use crate::theme::ai::AiLook;
 use crate::theme::{Theme, Tone};
 use crate::tokens::{self, radius};
 use iced::widget::container::{Catalog, Style};
@@ -9,6 +10,36 @@ pub enum Class {
     Transparent,
     /// Window background.
     App,
+    /// The ring around an AI surface (the prompt bar, a live answer): the
+    /// AI gradient turned to `angle` (Aurora) or the accent (Halo), with a
+    /// glow at `glow` of its strength while `active`. Its content sits on
+    /// [`Class::AiSurface`] one ring-width in.
+    AiRing {
+        look: AiLook,
+        angle: f32,
+        glow: f32,
+        active: bool,
+    },
+    /// Aurora's outer light: an Iris glow around the ring, at `glow` of
+    /// its strength. It draws nothing else.
+    AiHalo {
+        glow: f32,
+    },
+    /// A thinking dot: the AI gradient's colour at `at`, at `alpha`.
+    AiDot {
+        at: f32,
+        alpha: f32,
+    },
+    /// The surface inside an [`Class::AiRing`].
+    AiSurface,
+    /// The assistant's mark: the AI gradient (Aurora) or the accent's tint
+    /// (Halo), round.
+    AiMark(AiLook),
+    /// What the person asked: the accent's tint, the corner nearest them
+    /// tucked in.
+    BubbleMine,
+    /// The assistant's answer: a card, its corner by the mark tucked in.
+    BubbleTheirs,
     /// Sidebar / secondary panels.
     Panel,
     /// Grouped content on a panel.
@@ -111,6 +142,123 @@ impl Catalog for Theme {
         let bg = |col: Color| Some(Background::Color(col));
         match class {
             Class::Transparent => Style::default(),
+            Class::AiRing {
+                look,
+                angle,
+                glow,
+                active,
+            } => {
+                let ai = self.ai();
+                let ring: Background = match (look, active) {
+                    (AiLook::Aurora, _) => {
+                        let fade = |col: Color| {
+                            if *active {
+                                col
+                            } else {
+                                col.scale_alpha(tokens::ai::REST_ALPHA)
+                            }
+                        };
+                        Background::Gradient(
+                            iced::gradient::Linear::new(*angle)
+                                .add_stop(0.0, fade(ai.start))
+                                .add_stop(0.5, fade(ai.end))
+                                .add_stop(1.0, fade(ai.start))
+                                .into(),
+                        )
+                    }
+                    (AiLook::Halo, true) => Background::Color(ai.start),
+                    (AiLook::Halo, false) => Background::Color(ai.rest),
+                };
+                let spread = match look {
+                    AiLook::Aurora => tokens::ai::GLOW_AURORA,
+                    AiLook::Halo => tokens::ai::GLOW_HALO,
+                };
+                Style {
+                    background: Some(ring),
+                    border: border::rounded(radius::LG + tokens::ai::RING),
+                    shadow: if *active {
+                        iced::Shadow {
+                            color: ai.glow.scale_alpha(*glow),
+                            offset: iced::Vector::ZERO,
+                            blur_radius: spread,
+                        }
+                    } else {
+                        iced::Shadow::default()
+                    },
+                    ..Style::default()
+                }
+            }
+            Class::AiHalo { glow } => {
+                let ai = self.ai();
+                Style {
+                    border: border::rounded(radius::LG + tokens::ai::RING),
+                    shadow: iced::Shadow {
+                        color: Color {
+                            a: ai.glow.a,
+                            ..ai.end
+                        }
+                        .scale_alpha(*glow),
+                        offset: iced::Vector::ZERO,
+                        blur_radius: tokens::ai::GLOW_AURORA * tokens::ai::AURORA_OUTER,
+                    },
+                    ..Style::default()
+                }
+            }
+            Class::AiDot { at, alpha } => Style {
+                background: bg(self.ai().at(*at).scale_alpha(*alpha)),
+                border: border::rounded(radius::FULL),
+                ..Style::default()
+            },
+            Class::AiSurface => Style {
+                background: bg(c.surface_2),
+                text_color: Some(c.text),
+                border: border::rounded(radius::LG),
+                ..Style::default()
+            },
+            Class::AiMark(look) => {
+                let ai = self.ai();
+                Style {
+                    background: Some(match look {
+                        AiLook::Aurora => Background::Gradient(
+                            iced::gradient::Linear::new(3.0 * std::f32::consts::FRAC_PI_4)
+                                .add_stop(0.0, ai.start)
+                                .add_stop(1.0, ai.end)
+                                .into(),
+                        ),
+                        AiLook::Halo => Background::Color(c.accent.soft),
+                    }),
+                    text_color: Some(match look {
+                        AiLook::Aurora => ai.on_gradient,
+                        AiLook::Halo => c.accent.solid,
+                    }),
+                    border: border::rounded(radius::FULL),
+                    ..Style::default()
+                }
+            }
+            Class::BubbleMine => Style {
+                background: bg(c.accent.soft),
+                text_color: Some(c.text),
+                border: border::rounded(border::Radius {
+                    top_left: radius::LG,
+                    top_right: radius::LG,
+                    bottom_right: radius::XS,
+                    bottom_left: radius::LG,
+                }),
+                ..Style::default()
+            },
+            Class::BubbleTheirs => Style {
+                background: bg(c.surface_2),
+                text_color: Some(c.text),
+                border: border::rounded(border::Radius {
+                    top_left: radius::XS,
+                    top_right: radius::LG,
+                    bottom_right: radius::LG,
+                    bottom_left: radius::LG,
+                })
+                .color(c.border_subtle)
+                .width(1),
+                ..Style::default()
+            },
             Class::App => Style {
                 background: bg(c.bg),
                 text_color: Some(c.text),

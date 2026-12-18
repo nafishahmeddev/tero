@@ -1,18 +1,23 @@
 //! What a model's answer looks like in Tero: a suggested command with
-//! its risk and the actions on it, the Ask bar it lands in, the cards of
-//! the session panel's Answers page, and the exact text sent off this
+//! its risk and the actions on it, the Ask bar it lands in, the exchanges
+//! on the session panel's Answers page, and the exact text sent off this
 //! computer with its secrets masked.
 //!
-//! The parts are drawn like every other part of Tero: the same surfaces,
-//! type and icons, with no colour or mark set aside for AI. Each answer
+//! These are AI surfaces, so they wear the AI layer (`super::ai`): the
+//! glowing ring while working, the assistant's mark, bubbles. Each answer
 //! is something to read or to put at the prompt; nothing here runs a
 //! command.
+use super::ai::{
+    ai_ring, assistant_mark, bubble_mine, bubble_theirs, quiet, quote, streaming, suggestion,
+    thinking,
+};
 use super::{Button, Size, TextField, badge, button_row, code_block, tip, typography};
 use crate::style::{button::Class as Btn, container::Class, text::Class as TextClass};
+use crate::theme::ai::AiLook;
 use crate::{Element, Icon, Theme, Tone, fonts, tokens};
 use iced::widget::text::{Span, Wrapping};
 use iced::widget::tooltip::Position;
-use iced::widget::{Column, column, container, rich_text, row, rule, scrollable, space, span};
+use iced::widget::{Column, column, container, rich_text, row, scrollable, space, span};
 use iced::{Font, Length, alignment, border};
 
 /// What running a suggested command can do, as Tero's own rules rate it
@@ -83,11 +88,18 @@ pub struct CommandAnswer<'a, M> {
 impl<'a, M: Clone + 'a> From<CommandAnswer<'a, M>> for Element<'a, M> {
     fn from(a: CommandAnswer<'a, M>) -> Self {
         iced::widget::responsive(move |room| {
-            let line = code_block(typography::mono_fit(
-                a.line.to_owned(),
-                tokens::text::MONO,
-                TextClass::Primary,
-            ));
+            let wide = room.width >= tokens::layout::ANSWER_WIDE;
+            // Wide, one line cut in the middle (the full line shows when
+            // put at the prompt); narrow, the whole line, wrapped, so
+            // nothing is hidden in a bubble.
+            let line = code_block::<M>(if wide {
+                typography::mono_fit(a.line.to_owned(), tokens::text::MONO, TextClass::Primary)
+            } else {
+                typography::mono(a.line)
+                    .class(TextClass::Primary)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .into()
+            });
             let mut about = column![typography::small(a.note)].spacing(tokens::space::SM);
             if let Some(r) = risk_line(a.risk, a.reason) {
                 about = about.push(r);
@@ -122,7 +134,7 @@ impl<'a, M: Clone + 'a> From<CommandAnswer<'a, M>> for Element<'a, M> {
             );
             // Wide (the Ask bar): what it does at the left, the actions at
             // the right, on one band. Narrow (a panel card): stacked.
-            let foot: Element<'a, M> = if room.width >= tokens::layout::ANSWER_WIDE {
+            let foot: Element<'a, M> = if wide {
                 row![
                     container(about).width(Length::Fill),
                     row(actions)
@@ -146,9 +158,9 @@ impl<'a, M: Clone + 'a> From<CommandAnswer<'a, M>> for Element<'a, M> {
 
 /// Where an Ask request stands.
 pub enum AskState<'a, M> {
-    /// Writing the request.
-    Typing,
-    /// The request is out: the field waits, Stop cancels it.
+    /// Writing the request; with nothing typed yet, `picks` offers a few.
+    Typing { picks: Vec<(&'a str, M)> },
+    /// The request is out: the ring lights, the field waits, Stop cancels.
     Thinking { on_stop: M },
     /// The command came back.
     Answer(CommandAnswer<'a, M>),
@@ -163,11 +175,14 @@ pub enum AskState<'a, M> {
     },
 }
 
-/// The Ask bar: docked under the terminal, nearest the prompt the
-/// command will land at. The answer opens above the field, so the field
-/// keeps its place.
+/// The Ask bar: one AI surface docked under the terminal, nearest the
+/// prompt the command will land at. The answer opens above the field, so
+/// the field keeps its place.
 pub struct AskBar<'a, M> {
     pub id: &'static str,
+    pub look: AiLook,
+    /// Seconds on the app's clock, for the ring and the thinking state.
+    pub t: f32,
     pub query: &'a str,
     pub state: AskState<'a, M>,
     pub on_input: Box<dyn Fn(String) -> M + 'a>,
@@ -177,32 +192,51 @@ pub struct AskBar<'a, M> {
     pub on_focus: M,
 }
 
-impl<'a, M: Clone + 'a> From<AskBar<'a, M>> for Element<'a, M> {
-    fn from(a: AskBar<'a, M>) -> Self {
-        let thinking = matches!(a.state, AskState::Thinking { .. });
+impl<'a, M: Clone + 'a> AskBar<'a, M> {
+    pub fn view(self, theme: &Theme) -> Element<'a, M> {
+        let a = self;
+        let thinking_now = matches!(a.state, AskState::Thinking { .. });
+        // The ring lights while the bar is being used: typing or waiting.
+        let lit = thinking_now || matches!(a.state, AskState::Typing { .. });
         let ready = !a.query.trim().is_empty();
-        let mut field = TextField::new("Describe a command, e.g. what's using port 8080", a.query)
+        let mut field = TextField::new("Ask for a command, e.g. what's using port 8080", a.query)
             .id(a.id)
-            .icon(Icon::Terminal);
-        if !thinking {
+            .bare();
+        if !thinking_now {
             field = field.on_input(a.on_input).on_submit(a.on_submit.clone());
         }
         let field = super::touched(field, a.on_focus);
-        let mut line = row![container(field).width(Length::Fill)]
-            .spacing(tokens::space::XS)
-            .align_y(alignment::Vertical::Center);
+        let mut line = row![
+            assistant_mark(a.look, tokens::ai::MARK, a.t, false),
+            container(field).width(Length::Fill),
+        ]
+        .spacing(tokens::space::SM)
+        .align_y(alignment::Vertical::Center);
 
         let mut above: Option<Element<'a, M>> = None;
+        let mut below: Option<Element<'a, M>> = None;
         match a.state {
-            AskState::Typing => {
-                line = line.push(
-                    Button::primary("Ask")
+            AskState::Typing { picks } => {
+                line = line.push(tip(
+                    Button::primary("")
+                        .icon(Icon::Upload)
                         .size(Size::Sm)
                         .on_press_maybe(ready.then_some(a.on_submit)),
-                );
+                    "Ask  ↵",
+                    Position::Top,
+                ));
+                if !ready && !picks.is_empty() {
+                    below = Some(
+                        row(picks.into_iter().map(|(l, m)| suggestion(l, m)))
+                            .spacing(tokens::space::XS)
+                            .wrap()
+                            .vertical_spacing(tokens::space::XS)
+                            .into(),
+                    );
+                }
             }
             AskState::Thinking { on_stop } => {
-                line = line.push(busy("Thinking…")).push(
+                line = line.push(thinking(theme, a.t, "Thinking")).push(
                     Button::secondary("Stop")
                         .icon(Icon::Square)
                         .size(Size::Sm)
@@ -245,25 +279,14 @@ impl<'a, M: Clone + 'a> From<AskBar<'a, M>> for Element<'a, M> {
 
         let mut body = Column::new().spacing(tokens::space::MD);
         if let Some(above) = above {
-            body = body.push(above).push(rule::horizontal(1));
+            body = body.push(above).push(iced::widget::rule::horizontal(1));
         }
-        container(body.push(line))
-            .padding(tokens::space::MD)
-            .width(Length::Fill)
-            .class(Class::Card)
-            .into()
+        body = body.push(line);
+        if let Some(below) = below {
+            body = body.push(below);
+        }
+        ai_ring(a.look, a.t, lit, container(body).padding(tokens::space::MD))
     }
-}
-
-/// A spinner and what is being waited for.
-fn busy<'a, M: 'a>(words: &'a str) -> Element<'a, M> {
-    row![
-        Icon::Spinner.view(tokens::icon::SM, TextClass::Muted),
-        typography::small(words),
-    ]
-    .spacing(tokens::space::INLINE)
-    .align_y(alignment::Vertical::Center)
-    .into()
 }
 
 /// An error's own sentence and Try again.
@@ -291,7 +314,7 @@ pub fn failed_line<'a, M: Clone + 'a>(
     on_dismiss: M,
 ) -> Element<'a, M> {
     let fix = Button::new("Suggest a fix", Btn::Soft(Tone::Accent))
-        .icon(CardKind::Fix.icon())
+        .icon(Icon::Sparkle)
         .size(Size::Sm);
     let fix: Element<'a, M> = match on_fix {
         Some(m) => fix.on_press(m).into(),
@@ -321,7 +344,7 @@ pub fn failed_line<'a, M: Clone + 'a>(
     .into()
 }
 
-/// Which request a card answers.
+/// Which request an exchange answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardKind {
     Explain,
@@ -329,36 +352,34 @@ pub enum CardKind {
 }
 
 impl CardKind {
-    pub const fn title(self) -> &'static str {
+    /// What the person's bubble says they asked.
+    pub const fn request(self) -> &'static str {
         match self {
-            CardKind::Explain => "Explain",
-            CardKind::Fix => "Suggest a fix",
-        }
-    }
-
-    pub const fn icon(self) -> Icon {
-        match self {
-            CardKind::Explain => Icon::Book,
-            CardKind::Fix => Icon::Terminal,
+            CardKind::Explain => "Explain this",
+            CardKind::Fix => "Why did this fail?",
         }
     }
 }
 
-/// Where a card's request stands.
+/// Where an exchange's answer stands.
 pub enum CardBody<'a, M> {
     /// Before sending to a cloud model: the exact text, and its counts.
     Preview {
         /// The text as it will be sent, `mark` where a secret was.
         text: &'a str,
         mark: &'a str,
-        /// "120 lines · 2 secrets masked".
+        /// "5 lines · 1 secret masked".
         counts: &'a str,
+        /// "Sends to Anthropic".
+        to: &'a str,
         on_send: M,
         on_cancel: M,
     },
-    /// The answer so far, as it arrives.
+    /// The answer so far; empty until the first words come. `since` is
+    /// how long ago the last piece came.
     Streaming {
         text: &'a str,
+        since: f32,
         on_stop: M,
     },
     /// A finished explanation.
@@ -379,111 +400,144 @@ pub enum CardBody<'a, M> {
     Closed,
 }
 
-/// One card on the Answers page: what was asked about, where, by which
-/// model, and the answer.
-pub struct AnswerCard<'a, M> {
+/// One exchange on the Answers page: what was asked (a bubble at the
+/// right, with the text it was about), then what came back (a bubble at
+/// the left with the assistant's mark).
+pub struct Exchange<'a, M> {
     pub kind: CardKind,
+    pub look: AiLook,
+    pub t: f32,
+    /// The selection or the failed command, a few lines of it.
+    pub about: &'a str,
     /// "api-prod-01 · On this Mac".
     pub source: &'a str,
     /// Said when the text was cut to fit ("Only the last 120 lines were
     /// sent").
     pub cut: Option<&'a str>,
     pub body: CardBody<'a, M>,
-    pub on_close: M,
 }
 
-impl<'a, M: Clone + 'a> AnswerCard<'a, M> {
-    /// The card, its code spans and masked secrets drawn in `theme`.
+impl<'a, M: Clone + 'a> Exchange<'a, M> {
     pub fn view(self, theme: &Theme) -> Element<'a, M> {
-        let head = row![
-            self.kind.icon().view(tokens::icon::SM, TextClass::Muted),
-            typography::label(self.kind.title())
-                .class(TextClass::Primary)
-                .width(Length::Fill),
-            tip(
-                Button::icon_only(Icon::Close)
-                    .size(Size::Xs)
-                    .class(Btn::Ghost)
-                    .on_press(self.on_close),
-                "Remove",
-                Position::Bottom,
-            ),
-        ]
-        .spacing(tokens::space::SM)
-        .align_y(alignment::Vertical::Center);
-        let mut card =
-            column![column![head, typography::small(self.source)]].spacing(tokens::space::MD);
+        let asked = bubble_mine(
+            column![
+                typography::body(self.kind.request()).class(TextClass::Primary),
+                quote(self.about),
+            ]
+            .spacing(tokens::space::XS),
+        );
+        let mut thread = column![asked].spacing(tokens::space::MD);
+        let mut meta = row![typography::small(self.source)].spacing(tokens::space::SM);
         if let Some(cut) = self.cut {
-            card = card.push(typography::small(cut));
+            meta = meta
+                .push(typography::small("·"))
+                .push(typography::small(cut));
         }
-        card = card.push(match self.body {
+        let (live, answer): (bool, Element<'a, M>) = match self.body {
             CardBody::Preview {
                 text,
                 mark,
                 counts,
+                to,
                 on_send,
                 on_cancel,
-            } => column![
-                sent_text(theme, text, mark),
-                typography::small(counts),
-                button_row([
-                    Button::ghost("Cancel")
-                        .size(Size::Sm)
-                        .on_press(on_cancel)
-                        .into(),
-                    Button::primary("Send")
-                        .icon(Icon::Upload)
-                        .size(Size::Sm)
-                        .on_press(on_send)
-                        .into(),
-                ]),
-            ]
-            .spacing(tokens::space::SM)
-            .into(),
-            CardBody::Streaming { text, on_stop } => {
-                let mut c = Column::new().spacing(tokens::space::MD);
-                if !text.is_empty() {
-                    c = c.push(prose(theme, text));
-                }
-                c.push(
+            } => {
+                // Nothing has gone yet: Tero's own card, not the
+                // assistant's bubble.
+                thread = thread.push(
+                    container(
+                        column![
+                            row![
+                                Icon::Cloud.view(tokens::icon::SM, TextClass::Muted),
+                                typography::label(to).class(TextClass::Primary),
+                            ]
+                            .spacing(tokens::space::INLINE)
+                            .align_y(alignment::Vertical::Center),
+                            sent_text(theme, text, mark),
+                            typography::small(counts),
+                            button_row([
+                                Button::ghost("Cancel")
+                                    .size(Size::Sm)
+                                    .on_press(on_cancel)
+                                    .into(),
+                                Button::primary("Send")
+                                    .icon(Icon::Upload)
+                                    .size(Size::Sm)
+                                    .on_press(on_send)
+                                    .into(),
+                            ]),
+                        ]
+                        .spacing(tokens::space::SM),
+                    )
+                    .padding(tokens::space::MD)
+                    .width(Length::Fill)
+                    .class(Class::Card),
+                );
+                return thread.into();
+            }
+            CardBody::Streaming {
+                text,
+                since,
+                on_stop,
+            } => {
+                let words: Element<'a, M> = if text.is_empty() {
+                    thinking(theme, self.t, "Thinking")
+                } else {
+                    streaming(theme, text, since)
+                };
+                (
+                    true,
+                    column![
+                        words,
+                        row![
+                            meta,
+                            space::horizontal(),
+                            Button::secondary("Stop")
+                                .icon(Icon::Square)
+                                .size(Size::Sm)
+                                .on_press(on_stop),
+                        ]
+                        .align_y(alignment::Vertical::Center),
+                    ]
+                    .spacing(tokens::space::SM)
+                    .into(),
+                )
+            }
+            CardBody::Explained { text, on_copy } => (
+                false,
+                column![
+                    prose(theme, text),
                     row![
-                        busy(if text.is_empty() {
-                            "Thinking…"
-                        } else {
-                            "Answering…"
-                        }),
+                        meta,
                         space::horizontal(),
-                        Button::secondary("Stop")
-                            .icon(Icon::Square)
-                            .size(Size::Sm)
-                            .on_press(on_stop),
+                        quiet("Copy", Icon::Copy, on_copy)
                     ]
                     .align_y(alignment::Vertical::Center),
-                )
-                .into()
-            }
-            CardBody::Explained { text, on_copy } => column![
-                prose(theme, text),
-                button_row([Button::ghost("Copy")
-                    .icon(Icon::Copy)
-                    .size(Size::Sm)
-                    .on_press(on_copy)
-                    .into()]),
-            ]
-            .spacing(tokens::space::SM)
-            .into(),
-            CardBody::Fixed { text, command } => {
-                column![prose(theme, text), Element::from(command)]
+                ]
+                .spacing(tokens::space::SM)
+                .into(),
+            ),
+            CardBody::Fixed { text, command } => (
+                false,
+                column![prose(theme, text), Element::from(command), meta]
                     .spacing(tokens::space::MD)
-                    .into()
-            }
-            CardBody::Failed { message, on_retry } => failure(message, on_retry),
-            CardBody::Closed => typography::small("Session closed").into(),
-        });
-        container(card)
-            .padding(tokens::space::MD)
-            .width(Length::Fill)
-            .class(Class::Card)
+                    .into(),
+            ),
+            CardBody::Failed { message, on_retry } => (
+                false,
+                column![failure(message, on_retry), meta]
+                    .spacing(tokens::space::SM)
+                    .into(),
+            ),
+            CardBody::Closed => (
+                false,
+                column![typography::small("Session closed"), meta]
+                    .spacing(tokens::space::XS)
+                    .into(),
+            ),
+        };
+        thread
+            .push(bubble_theirs(self.look, self.t, live, answer))
             .into()
     }
 }
@@ -491,26 +545,8 @@ impl<'a, M: Clone + 'a> AnswerCard<'a, M> {
 /// A model's text: paragraphs, with `code` in the terminal font on a
 /// quiet fill. Nothing in it is a link or a control.
 pub fn prose<'a, M: 'a>(theme: &Theme, text: &'a str) -> Element<'a, M> {
-    let c = &theme.colors;
     column(text.split("\n\n").map(|para| {
-        let spans: Vec<Span<'a, (), Font>> = para
-            .split('`')
-            .enumerate()
-            .filter(|(_, s)| !s.is_empty())
-            .map(|(i, s)| {
-                if i % 2 == 1 {
-                    span(s)
-                        .font(fonts::MONO)
-                        .color(c.text)
-                        .background(c.surface_3)
-                        .border(border::rounded(tokens::radius::XS))
-                        .padding(tokens::inset::CODE_SPAN)
-                } else {
-                    span(s).font(fonts::UI).color(c.text)
-                }
-            })
-            .collect();
-        rich_text(spans)
+        rich_text(super::ai::code_spans(theme, para))
             .size(tokens::text::BODY)
             .line_height(tokens::text::PROSE_LINE)
             .wrapping(Wrapping::WordOrGlyph)
@@ -589,16 +625,5 @@ mod tests {
         assert_eq!(Risk::Changes.badge(), Some("Changes the system"));
         assert_eq!(Risk::Danger.badge(), Some("Can't be undone"));
         assert!(risk_line::<()>(Risk::Safe, Some("x")).is_none());
-    }
-
-    #[test]
-    fn no_destination_is_drawn_with_a_sparkle() {
-        for d in [
-            Destination::ThisComputer,
-            Destination::LocalServer,
-            Destination::Cloud,
-        ] {
-            assert_ne!(d.icon().glyph(), "sparkles");
-        }
     }
 }
