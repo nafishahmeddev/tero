@@ -6,7 +6,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.1.0] - not yet released
+## [0.1.0] - 2026-12-18
 
 The first public version.
 
@@ -40,7 +40,7 @@ The first public version.
 - **Snippets** and a **connection log**.
 - **Settings:** Night and Day themes, terminal font, size, line height, cursor and scrollback.
 - **Keyboard shortcuts** per platform, listed in Settings.
-- **Packages:** macOS (`.app`, `.dmg`), Linux (`.deb`, `.tar.gz`) and Windows (`.zip`), built by GitHub Actions.
+- **Packages:** macOS (`.dmg`, `.zip`), Linux (`.deb`, `.tar.gz`) and Windows (installer `.exe`, `.zip`), built by GitHub Actions.
 
 [Unreleased]: https://github.com/nafishahmeddev/tero/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/nafishahmeddev/tero/releases/tag/v0.1.0

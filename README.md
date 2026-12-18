@@ -57,11 +57,13 @@ Download the build for your system from [Releases](https://github.com/nafishahme
 | macOS (Apple silicon) | `Tero-<version>-macos-aarch64.dmg` or `.zip` |
 | macOS (Intel) | `Tero-<version>-macos-x86_64.dmg` or `.zip` |
 | Linux x86_64 | `tero_<version>-1_amd64.deb`, or `tero-<version>-linux-x86_64.tar.gz` |
-| Windows x86_64 | `tero-<version>-windows-x86_64.zip` |
+| Windows x86_64 | `tero-<version>-windows-x86_64-setup.exe` (installer), or `.zip` |
 
 `SHA256SUMS` lists the checksum of every file.
 
 **macOS:** builds that are not notarised are blocked by Gatekeeper the first time. Right-click Tero.app, choose **Open**, then confirm.
+
+**Windows:** the installer is not code-signed yet, so SmartScreen may warn. Choose **More info › Run anyway**. It installs for your user only, with no administrator prompt, and adds Tero to the Start menu and to Apps for uninstalling.
 
 ## Build from source
 

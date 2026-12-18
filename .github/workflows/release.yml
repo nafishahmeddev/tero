@@ -1,8 +1,8 @@
 name: Release
 
 # Push a tag such as v0.1.0 to build every package and publish them as a
-# GitHub Release. Run it by hand (workflow_dispatch) to build the packages
-# as workflow artifacts without publishing. See docs/releasing.md.
+# GitHub Release. Run it by hand (workflow_dispatch) for a dry run: every
+# package is built and kept as a workflow artifact, and nothing is published. See docs/releasing.md.
 
 on:
   push:
@@ -151,10 +151,21 @@ jobs:
           New-Item -ItemType Directory -Path "out/$name" | Out-Null
           Copy-Item target/release/tero.exe, LICENSE, README.md "out/$name/"
           Compress-Archive -Path "out/$name" -DestinationPath "out/$name.zip"
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $default = "${env:ProgramFiles(x86)}\Inno Setup 6"
+            if (-not (Test-Path "$default\ISCC.exe")) { choco install innosetup -y --no-progress }
+            $env:PATH = "$default;$env:PATH"
+          }
+          iscc /Qp "/DAppVersion=${{ steps.v.outputs.version }}" "/DSourceExe=$PWD\target\release\tero.exe" "/DOutputDir=$PWD\out" packaging\windows\tero.iss
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: out/*.zip
+          path: |
+            out/*.zip
+            out/*-setup.exe
           if-no-files-found: error
 
   publish:
@@ -182,9 +193,32 @@ jobs:
           cd dist
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
+      - name: Release notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          {
+            awk -v v="$version" '
+              $0 ~ "^## \\[" v "\\]" { on = 1; next }
+              on && /^## \[/ { exit }
+              on && /^\[[^]]+\]: / { exit }
+              on { print }
+            ' CHANGELOG.md
+            cat <<'NOTES'
+
+          ## Install
+
+          - **macOS:** open the `.dmg` and drag Tero to Applications. If the build is not notarised, right-click Tero.app and choose **Open** the first time.
+          - **Linux:** `sudo apt install ./tero_*_amd64.deb`, or unpack the `.tar.gz`.
+          - **Windows:** run the `-setup.exe` installer (per-user, no administrator prompt). It is not code-signed yet, so SmartScreen may warn: choose **More info › Run anyway**.
+
+          Check a download with `sha256sum -c SHA256SUMS --ignore-missing`.
+          NOTES
+          } > notes.md
+          sed -i 's/^          //' notes.md
+          cat notes.md
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true

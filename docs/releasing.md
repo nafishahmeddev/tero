@@ -24,8 +24,8 @@ The tag starts `.github/workflows/release.yml`.
 | Linux x86_64 | ubuntu-22.04 | `tero_<v>-1_amd64.deb`, `tero-<v>-linux-x86_64.tar.gz` (binary, desktop entry, icons) |
 | macOS aarch64 | macos-14 | `Tero-<v>-macos-aarch64.dmg`, `.zip` |
 | macOS x86_64 | macos-14 (cross-compiled) | `Tero-<v>-macos-x86_64.dmg`, `.zip` |
-| Windows x86_64 | windows-latest | `tero-<v>-windows-x86_64.zip` (`tero.exe` with its icon) |
-| Publish | ubuntu-latest | `SHA256SUMS`, then the GitHub Release with every file and generated notes |
+| Windows x86_64 | windows-latest | `tero-<v>-windows-x86_64-setup.exe` (Inno Setup, per-user, Start menu entry, uninstaller, licence page; `packaging/windows/tero.iss`) and `tero-<v>-windows-x86_64.zip` |
+| Publish | ubuntu-latest | `SHA256SUMS`, then the GitHub Release with every file; the notes are the version's CHANGELOG section plus install notes |
 
 Ubuntu 22.04 is used for Linux so the binary runs on older glibc
 versions too.
