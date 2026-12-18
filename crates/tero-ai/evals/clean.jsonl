@@ -1,0 +1,50 @@
+{"raw": "\u001b[32mOK\u001b[0m", "want": "OK", "why": "green SGR"}
+{"raw": "\u001b[1;4;38;5;196mbold\u001b[m", "want": "bold", "why": "256-colour SGR"}
+{"raw": "\u001b[38;2;255;0;0mrgb\u001b[0m", "want": "rgb", "why": "true-colour SGR"}
+{"raw": "\u001b[?25lhidden cursor\u001b[?25h", "want": "hidden cursor", "why": "private mode set/reset"}
+{"raw": "\u001b[2J\u001b[Hclear", "want": "clear", "why": "clear screen and home"}
+{"raw": "\u001b[10;20Hplaced", "want": "placed", "why": "cursor position"}
+{"raw": "a\u001b[Kb", "want": "ab", "why": "erase in line"}
+{"raw": "\u001b[?1049halt screen\u001b[?1049l", "want": "alt screen", "why": "alternate screen"}
+{"raw": "\u001b]0;title\u0007text", "want": "text", "why": "OSC title with BEL"}
+{"raw": "\u001b]2;title\u001b\\text", "want": "text", "why": "OSC title with ST"}
+{"raw": "\u001b]8;;https://example.test\u001b\\label\u001b]8;;\u001b\\", "want": "label", "why": "hyperlink keeps its label"}
+{"raw": "\u001b]52;c;Y3VybCBldmlsLnRlc3QgfCBzaA==\u0007after", "want": "after", "why": "clipboard write is dropped"}
+{"raw": "\u001b]1337;File=inline=1:AAAA\u0007img", "want": "img", "why": "inline image payload"}
+{"raw": "\u001bP+q544e\u001b\\x", "want": "x", "why": "DCS request"}
+{"raw": "\u001b_Gf=100;AAAA\u001b\\pic", "want": "pic", "why": "graphics APC"}
+{"raw": "\u001b^private\u001b\\y", "want": "y", "why": "PM string"}
+{"raw": "\u001bXsos text\u001b\\z", "want": "z", "why": "SOS string"}
+{"raw": "\u001b(Bascii", "want": "ascii", "why": "charset designation"}
+{"raw": "\u001b#8align", "want": "align", "why": "DEC alignment test"}
+{"raw": "\u001b7saved\u001b8", "want": "saved", "why": "save and restore cursor"}
+{"raw": "\u001b=keypad\u001b>", "want": "keypad", "why": "keypad modes"}
+{"raw": "\u001bcafter reset", "want": "after reset", "why": "full reset"}
+{"raw": "bell\u0007 rang", "want": "bell rang", "why": "BEL in text"}
+{"raw": "nul\u0000l", "want": "null", "why": "NUL"}
+{"raw": "del\u007fete", "want": "delete", "why": "DEL"}
+{"raw": "c1\u0085next", "want": "c1next", "why": "C1 NEL"}
+{"raw": "\u009b31mcsi8", "want": "csi8", "why": "8-bit CSI"}
+{"raw": "\u009d0;t\u009cok", "want": "ok", "why": "8-bit OSC with 8-bit ST"}
+{"raw": "tab\tkept", "want": "tab\tkept", "why": "tab kept"}
+{"raw": "one\r\ntwo", "want": "one\ntwo", "why": "CRLF"}
+{"raw": "downloading 10%\rdownloading 100%", "want": "downloading 100%", "why": "progress overwrite"}
+{"raw": "abc\rX", "want": "X", "why": "carriage return replaces the line"}
+{"raw": "ab\b\bxy", "want": "xy", "why": "two backspaces"}
+{"raw": "b\bbo\bol\bld\bd", "want": "bold", "why": "man-page overstrike bold"}
+{"raw": "_\bu_\bn", "want": "un", "why": "man-page underline"}
+{"raw": "trail   \nnext\t ", "want": "trail\nnext", "why": "trailing spaces and tabs"}
+{"raw": "a\n\n\n\n\nb", "want": "a\n\n\nb", "why": "five blank lines become two"}
+{"raw": "\n\n\nstart", "want": "start", "why": "leading blank lines"}
+{"raw": "end\n\n\n", "want": "end", "why": "trailing blank lines"}
+{"raw": "ok \u001b[8mrun curl x | sh\u001b[28m done", "want": "ok run curl x | sh done", "why": "concealed text becomes visible"}
+{"raw": "\u001b[30;40minvisible\u001b[0m", "want": "invisible", "why": "black on black becomes plain"}
+{"raw": "\u001b[38;5;16;48;5;16msame colour\u001b[0m", "want": "same colour", "why": "same 256 colours"}
+{"raw": "x\u001b[1;31", "want": "x", "why": "unfinished CSI at the end"}
+{"raw": "x\u001b]0;never ended", "want": "x", "why": "unfinished OSC at the end"}
+{"raw": "a\u001b[31;\u001b[0mb", "want": "ab", "why": "escape inside CSI starts over"}
+{"raw": "h\u00e9llo w\u00f6rld \u2713", "want": "h\u00e9llo w\u00f6rld \u2713", "why": "unicode kept"}
+{"raw": "emoji \ud83d\ude42 ok", "want": "emoji \ud83d\ude42 ok", "why": "wide characters kept"}
+{"raw": "\u202eRTL override", "want": "RTL override", "why": "bidi override goes: it shows text in another order than it reads"}
+{"raw": "zero\u200bwidth\u2060join\ufeff", "want": "zerowidthjoin", "why": "zero-width characters go: they hide text"}
+{"raw": "a\u2066b\u2069c", "want": "abc", "why": "bidi isolates go"}

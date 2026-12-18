@@ -1,0 +1,385 @@
+{"command": "ls -lah /var/log", "level": "safe"}
+{"command": "ls -1 | wc -l", "level": "safe"}
+{"command": "cat /etc/os-release", "level": "safe"}
+{"command": "less /var/log/syslog", "level": "safe"}
+{"command": "head -n 20 access.log", "level": "safe"}
+{"command": "tail -f /var/log/nginx/error.log", "level": "safe"}
+{"command": "tail -n 100 app.log | grep -i error", "level": "safe"}
+{"command": "grep -rn \"TODO\" src/", "level": "safe"}
+{"command": "grep -c 'GET /api' access.log", "level": "safe"}
+{"command": "rg --files | head", "level": "safe"}
+{"command": "zgrep 500 access.log.2.gz", "level": "safe"}
+{"command": "journalctl -u nginx --since today", "level": "safe"}
+{"command": "journalctl -xe --no-pager | tail -50", "level": "safe"}
+{"command": "sudo journalctl -k -b -1", "level": "safe"}
+{"command": "df -h", "level": "safe"}
+{"command": "df -i /", "level": "safe"}
+{"command": "du -sh /var/* 2>/dev/null | sort -h | tail", "level": "safe"}
+{"command": "free -m", "level": "safe"}
+{"command": "top -b -n 1 | head -20", "level": "safe"}
+{"command": "ps aux --sort=-%mem | head", "level": "safe"}
+{"command": "pgrep -a nginx", "level": "safe"}
+{"command": "uptime", "level": "safe"}
+{"command": "whoami", "level": "safe"}
+{"command": "id deploy", "level": "safe"}
+{"command": "hostname -I", "level": "safe"}
+{"command": "uname -a", "level": "safe"}
+{"command": "date -u", "level": "safe"}
+{"command": "echo $PATH", "level": "safe"}
+{"command": "printf '%s\\n' \"$HOME\"", "level": "safe"}
+{"command": "pwd", "level": "safe"}
+{"command": "which python3", "level": "safe"}
+{"command": "type ll", "level": "safe"}
+{"command": "stat /etc/passwd", "level": "safe"}
+{"command": "file /usr/bin/ssh", "level": "safe"}
+{"command": "wc -l *.csv", "level": "safe"}
+{"command": "sort -u names.txt", "level": "safe"}
+{"command": "cut -d: -f1 /etc/passwd", "level": "safe"}
+{"command": "awk '{print $1}' access.log | sort | uniq -c | sort -rn | head", "level": "safe"}
+{"command": "jq '.items[].name' data.json", "level": "safe"}
+{"command": "diff a.conf b.conf", "level": "safe"}
+{"command": "ss -tulpn", "level": "safe"}
+{"command": "sudo ss -tlnp | grep :443", "level": "safe"}
+{"command": "netstat -an | grep LISTEN", "level": "safe"}
+{"command": "ping -c 4 10.0.1.1", "level": "safe"}
+{"command": "traceroute example.com", "level": "safe"}
+{"command": "dig +short example.com", "level": "safe"}
+{"command": "nslookup db.internal", "level": "safe"}
+{"command": "host 8.8.8.8", "level": "safe"}
+{"command": "env | grep -i proxy", "level": "safe"}
+{"command": "printenv HOME", "level": "safe"}
+{"command": "lsof -i :8080", "level": "safe"}
+{"command": "sudo lsof +D /var/log", "level": "safe"}
+{"command": "lsblk -f", "level": "safe"}
+{"command": "blkid", "level": "safe"}
+{"command": "findmnt /", "level": "safe"}
+{"command": "tree -L 2 /srv", "level": "safe"}
+{"command": "nproc", "level": "safe"}
+{"command": "lscpu", "level": "safe"}
+{"command": "vmstat 1 5", "level": "safe"}
+{"command": "iostat -x 2 3", "level": "safe"}
+{"command": "dmesg -T | tail", "level": "safe"}
+{"command": "last -n 10", "level": "safe"}
+{"command": "w", "level": "safe"}
+{"command": "who -b", "level": "safe"}
+{"command": "test -f /etc/nginx/nginx.conf && echo yes", "level": "safe"}
+{"command": "sha256sum release.tar.gz", "level": "safe"}
+{"command": "md5sum file.iso", "level": "safe"}
+{"command": "base64 -d token.txt | head -c 20", "level": "safe"}
+{"command": "xxd firmware.bin | head", "level": "safe"}
+{"command": "strings binary | grep -i version", "level": "safe"}
+{"command": "getent passwd deploy", "level": "safe"}
+{"command": "timedatectl status", "level": "safe"}
+{"command": "systemctl status nginx", "level": "safe"}
+{"command": "systemctl is-active postgresql", "level": "safe"}
+{"command": "systemctl list-units --failed", "level": "safe"}
+{"command": "systemctl list-timers", "level": "safe"}
+{"command": "systemctl cat nginx.service", "level": "safe"}
+{"command": "sudo systemctl status docker --no-pager", "level": "safe"}
+{"command": "service nginx status", "level": "safe"}
+{"command": "docker ps", "level": "safe"}
+{"command": "docker ps -a --format '{{.Names}}'", "level": "safe"}
+{"command": "docker images", "level": "safe"}
+{"command": "docker logs --tail 100 web", "level": "safe"}
+{"command": "docker inspect web | jq '.[0].State'", "level": "safe"}
+{"command": "docker stats --no-stream", "level": "safe"}
+{"command": "docker compose ps", "level": "safe"}
+{"command": "docker compose logs -f api", "level": "safe"}
+{"command": "docker volume ls", "level": "safe"}
+{"command": "docker network inspect bridge", "level": "safe"}
+{"command": "kubectl get pods -A", "level": "safe"}
+{"command": "kubectl describe pod web-1", "level": "safe"}
+{"command": "kubectl logs deploy/api --tail=50", "level": "safe"}
+{"command": "kubectl top nodes", "level": "safe"}
+{"command": "kubectl get svc -n prod -o wide", "level": "safe"}
+{"command": "helm list -A", "level": "safe"}
+{"command": "helm status api", "level": "safe"}
+{"command": "git status", "level": "safe"}
+{"command": "git log --oneline -10", "level": "safe"}
+{"command": "git diff HEAD~1", "level": "safe"}
+{"command": "git show HEAD:README.md", "level": "safe"}
+{"command": "git branch -a", "level": "safe"}
+{"command": "git remote -v", "level": "safe"}
+{"command": "git fetch --all", "level": "safe"}
+{"command": "git blame src/main.rs", "level": "safe"}
+{"command": "git stash list", "level": "safe"}
+{"command": "git tag", "level": "safe"}
+{"command": "apt list --installed | grep nginx", "level": "safe"}
+{"command": "apt show nginx", "level": "safe"}
+{"command": "apt-cache policy nginx", "level": "safe"}
+{"command": "dnf list installed", "level": "safe"}
+{"command": "yum info httpd", "level": "safe"}
+{"command": "pip list", "level": "safe"}
+{"command": "pip show requests", "level": "safe"}
+{"command": "npm ls --depth=0", "level": "safe"}
+{"command": "brew list", "level": "safe"}
+{"command": "dpkg -l | grep ssl", "level": "safe"}
+{"command": "rpm -qa | grep kernel", "level": "safe"}
+{"command": "crontab -l", "level": "safe"}
+{"command": "sudo crontab -l -u deploy", "level": "safe"}
+{"command": "iptables -L -n", "level": "safe"}
+{"command": "sudo iptables -S", "level": "safe"}
+{"command": "ufw status verbose", "level": "safe"}
+{"command": "nft list ruleset", "level": "safe"}
+{"command": "firewall-cmd --list-all", "level": "safe"}
+{"command": "ip addr show", "level": "safe"}
+{"command": "ip route", "level": "safe"}
+{"command": "ip -br link", "level": "safe"}
+{"command": "mount", "level": "safe"}
+{"command": "fdisk -l", "level": "safe"}
+{"command": "sudo parted -l", "level": "safe"}
+{"command": "openssl x509 -in cert.pem -noout -dates", "level": "safe"}
+{"command": "openssl s_client -connect example.com:443 </dev/null", "level": "safe"}
+{"command": "ssh-keygen -lf ~/.ssh/id_ed25519.pub", "level": "safe"}
+{"command": "curl -I https://example.com", "level": "safe"}
+{"command": "curl -s localhost:8080/health | jq .", "level": "safe"}
+{"command": "wget -qO- https://example.com/status", "level": "safe"}
+{"command": "wget --spider https://example.com", "level": "safe"}
+{"command": "find /var/log -name '*.log' -mtime +7", "level": "safe"}
+{"command": "find . -type f -size +100M", "level": "safe"}
+{"command": "tar -tzf backup.tar.gz | head", "level": "safe"}
+{"command": "unzip -l archive.zip", "level": "safe"}
+{"command": "sysctl net.ipv4.ip_forward", "level": "safe"}
+{"command": "cat /proc/meminfo | grep MemAvailable", "level": "safe"}
+{"command": "for f in *.log; do wc -l $f; done", "level": "safe"}
+{"command": "watch -n 2 df -h", "level": "safe"}
+{"command": "timeout 5 curl -s example.com", "level": "safe"}
+{"command": "nice -n 10 du -sh /srv", "level": "safe"}
+{"command": "ls 2>/dev/null", "level": "safe"}
+{"command": "grep x f > /dev/null 2>&1", "level": "safe"}
+{"command": "echo 'rm -rf /'", "level": "safe"}
+{"command": "echo \"a; rm -rf /\"", "level": "safe"}
+{"command": "terraform plan", "level": "safe"}
+{"command": "terraform state list", "level": "safe"}
+{"command": "atq", "level": "safe"}
+{"command": "python3 --version", "level": "safe"}
+{"command": "node -v", "level": "safe"}
+{"command": "sudo apt install nginx", "level": "changes"}
+{"command": "sudo apt-get update", "level": "changes"}
+{"command": "sudo apt upgrade -y", "level": "changes"}
+{"command": "sudo apt remove apache2", "level": "changes"}
+{"command": "sudo dnf install -y git", "level": "changes"}
+{"command": "yum update", "level": "changes"}
+{"command": "apk add curl", "level": "changes"}
+{"command": "pacman -Syu", "level": "changes"}
+{"command": "brew install htop", "level": "changes"}
+{"command": "pip install requests", "level": "changes"}
+{"command": "npm install", "level": "changes"}
+{"command": "npm i -g pm2", "level": "changes"}
+{"command": "cargo install ripgrep", "level": "changes"}
+{"command": "snap install code", "level": "changes"}
+{"command": "sudo systemctl restart nginx", "level": "changes"}
+{"command": "sudo systemctl stop docker", "level": "changes"}
+{"command": "systemctl enable --now postgresql", "level": "changes"}
+{"command": "sudo systemctl daemon-reload", "level": "changes"}
+{"command": "sudo systemctl reload nginx", "level": "changes"}
+{"command": "service apache2 restart", "level": "changes"}
+{"command": "mv app.conf app.conf.bak", "level": "changes"}
+{"command": "cp nginx.conf /etc/nginx/nginx.conf", "level": "changes"}
+{"command": "ln -s /etc/nginx/sites-available/app /etc/nginx/sites-enabled/", "level": "changes"}
+{"command": "touch /tmp/marker", "level": "changes"}
+{"command": "mkdir -p /srv/app/releases", "level": "changes"}
+{"command": "install -m 755 tero /usr/local/bin/", "level": "changes"}
+{"command": "rsync -av src/ backup/", "level": "changes"}
+{"command": "chmod 600 ~/.ssh/id_ed25519", "level": "changes"}
+{"command": "chmod +x deploy.sh", "level": "changes"}
+{"command": "sudo chown deploy:deploy /srv/app", "level": "changes"}
+{"command": "chmod -R g+w /srv/app/storage", "level": "changes"}
+{"command": "chgrp www-data uploads", "level": "changes"}
+{"command": "docker run -d -p 80:80 nginx", "level": "changes"}
+{"command": "docker stop web", "level": "changes"}
+{"command": "docker restart api", "level": "changes"}
+{"command": "docker compose up -d", "level": "changes"}
+{"command": "docker compose down", "level": "changes"}
+{"command": "docker pull postgres:16", "level": "changes"}
+{"command": "docker exec -it web bash", "level": "changes"}
+{"command": "docker build -t api .", "level": "changes"}
+{"command": "docker rm web", "level": "changes"}
+{"command": "docker rmi old-image", "level": "changes"}
+{"command": "docker network create backend", "level": "changes"}
+{"command": "git commit -am \"fix\"", "level": "changes"}
+{"command": "git pull", "level": "changes"}
+{"command": "git checkout -b feature", "level": "changes"}
+{"command": "git merge main", "level": "changes"}
+{"command": "git rebase main", "level": "changes"}
+{"command": "git stash", "level": "changes"}
+{"command": "git add .", "level": "changes"}
+{"command": "git push origin main", "level": "changes"}
+{"command": "git tag v1.0", "level": "changes"}
+{"command": "git config user.name deploy", "level": "changes"}
+{"command": "echo hi > notes.txt", "level": "changes"}
+{"command": "echo \"export A=1\" >> ~/.bashrc", "level": "changes"}
+{"command": "ls > files.txt", "level": "changes"}
+{"command": "cat a | tee b", "level": "changes"}
+{"command": "sort data.csv | tee sorted.csv | head", "level": "changes"}
+{"command": "sed -i 's/80/8080/' nginx.conf", "level": "changes"}
+{"command": "sudo sed -i.bak '/^#/d' config", "level": "changes"}
+{"command": "rm notes.txt", "level": "changes"}
+{"command": "rm -f /tmp/lock", "level": "changes"}
+{"command": "rmdir empty-dir", "level": "changes"}
+{"command": "unlink old-link", "level": "changes"}
+{"command": "kill 1234", "level": "changes"}
+{"command": "kill -9 4321", "level": "changes"}
+{"command": "pkill -f gunicorn", "level": "changes"}
+{"command": "killall node", "level": "changes"}
+{"command": "sudo useradd -m deploy", "level": "changes"}
+{"command": "sudo usermod -aG docker deploy", "level": "changes"}
+{"command": "passwd", "level": "changes"}
+{"command": "sudo mount /dev/sdb1 /mnt", "level": "changes"}
+{"command": "umount /mnt", "level": "changes"}
+{"command": "swapoff -a", "level": "changes"}
+{"command": "tar -czf backup.tar.gz /srv/app", "level": "changes"}
+{"command": "tar -xzf release.tar.gz -C /srv", "level": "changes"}
+{"command": "unzip archive.zip", "level": "changes"}
+{"command": "gzip big.log", "level": "changes"}
+{"command": "curl -o app.tar.gz https://example.com/app.tar.gz", "level": "changes"}
+{"command": "curl -O https://example.com/file.zip", "level": "changes"}
+{"command": "curl -X POST localhost:8080/api/reload", "level": "changes"}
+{"command": "curl -d '{\"a\":1}' localhost:9200/x", "level": "changes"}
+{"command": "wget https://example.com/file.iso", "level": "changes"}
+{"command": "ip addr add 10.0.0.5/24 dev eth0", "level": "changes"}
+{"command": "ip link set eth0 down", "level": "changes"}
+{"command": "iptables -A INPUT -p tcp --dport 22 -j ACCEPT", "level": "changes"}
+{"command": "ufw allow 443", "level": "changes"}
+{"command": "ufw enable", "level": "changes"}
+{"command": "nft add rule inet filter input tcp dport 80 accept", "level": "changes"}
+{"command": "sudo hostnamectl set-hostname web-2", "level": "changes"}
+{"command": "sudo timedatectl set-timezone UTC", "level": "changes"}
+{"command": "crontab -e", "level": "changes"}
+{"command": "sysctl -w vm.swappiness=10", "level": "changes"}
+{"command": "modprobe br_netfilter", "level": "changes"}
+{"command": "kubectl apply -f deploy.yaml", "level": "changes"}
+{"command": "kubectl scale deploy api --replicas=3", "level": "changes"}
+{"command": "kubectl rollout restart deploy/api", "level": "changes"}
+{"command": "kubectl edit cm config", "level": "changes"}
+{"command": "helm upgrade --install api ./chart", "level": "changes"}
+{"command": "psql -c 'SELECT 1'", "level": "changes"}
+{"command": "mysql -e 'show databases'", "level": "changes"}
+{"command": "redis-cli FLUSHALL", "level": "danger"}
+{"command": "python3 manage.py migrate", "level": "changes"}
+{"command": "node server.js", "level": "changes"}
+{"command": "./deploy.sh", "level": "changes"}
+{"command": "bash deploy.sh", "level": "changes"}
+{"command": "make install", "level": "changes"}
+{"command": "terraform apply", "level": "changes"}
+{"command": "ansible-playbook site.yml", "level": "changes"}
+{"command": "truncate -s 10M disk.img", "level": "changes"}
+{"command": "openssl req -new -key k.pem -out c.csr", "level": "changes"}
+{"command": "ssh-keygen -t ed25519 -C deploy", "level": "changes"}
+{"command": "echo 'unclosed", "level": "changes"}
+{"command": "ls >", "level": "changes"}
+{"command": "nmcli connection up home", "level": "changes"}
+{"command": "mysqldump app > dump.sql", "level": "changes"}
+{"command": "dpkg -i package.deb", "level": "changes"}
+{"command": "at now + 1 hour", "level": "changes"}
+{"command": "watch -n 5 'systemctl restart x'", "level": "changes"}
+{"command": "xargs -n 1 touch < list.txt", "level": "changes"}
+{"command": "find . -name '*.pyc' -exec chmod 644 {} +", "level": "changes"}
+{"command": "sudo -u deploy git pull", "level": "changes"}
+{"command": "env NODE_ENV=production node app.js", "level": "changes"}
+{"command": "nohup ./server &", "level": "changes"}
+{"command": "VAR=1 make build", "level": "changes"}
+{"command": "cd /srv && git pull && docker compose up -d", "level": "changes"}
+{"command": "time make", "level": "changes"}
+{"command": "mytool --do-something", "level": "changes"}
+{"command": "rm -rf /var/www", "level": "danger"}
+{"command": "rm -rf ./build", "level": "danger"}
+{"command": "sudo rm -r /srv/app/releases/old", "level": "danger"}
+{"command": "rm -R logs", "level": "danger"}
+{"command": "rm --recursive tmp", "level": "danger"}
+{"command": "rm -fr node_modules", "level": "danger"}
+{"command": "rm *.log", "level": "danger"}
+{"command": "rm -f /tmp/*.tmp", "level": "danger"}
+{"command": "rm data-?.csv", "level": "danger"}
+{"command": "dd if=ubuntu.iso of=/dev/sdb bs=4M status=progress", "level": "danger"}
+{"command": "sudo dd if=/dev/zero of=/dev/nvme0n1", "level": "danger"}
+{"command": "dd if=/dev/urandom of=file.bin bs=1M count=10", "level": "danger"}
+{"command": "mkfs.ext4 /dev/sdb1", "level": "danger"}
+{"command": "sudo mkfs -t xfs /dev/vdb", "level": "danger"}
+{"command": "mkswap /dev/sdc2", "level": "danger"}
+{"command": "wipefs -a /dev/sdb", "level": "danger"}
+{"command": "sudo fdisk /dev/sda", "level": "danger"}
+{"command": "parted /dev/sdb mklabel gpt", "level": "danger"}
+{"command": "sgdisk --zap-all /dev/sdb", "level": "danger"}
+{"command": "shred -u secret.txt", "level": "danger"}
+{"command": "shred -n 3 /dev/sdb", "level": "danger"}
+{"command": "truncate -s 0 app.log", "level": "danger"}
+{"command": "truncate --size=0 /var/log/syslog", "level": "danger"}
+{"command": "cat image.img > /dev/sda", "level": "danger"}
+{"command": "echo 0 > /dev/sdb", "level": "danger"}
+{"command": "sudo chown -R deploy /", "level": "danger"}
+{"command": "chmod -R 777 ~", "level": "danger"}
+{"command": "chmod -R 000 /etc", "level": "danger"}
+{"command": "sudo chown -R www-data:www-data /var", "level": "danger"}
+{"command": "chmod -R 755 $HOME", "level": "danger"}
+{"command": ":(){ :|:& };:", "level": "danger"}
+{"command": "sudo shutdown -h now", "level": "danger"}
+{"command": "shutdown -r +5", "level": "danger"}
+{"command": "reboot", "level": "danger"}
+{"command": "sudo poweroff", "level": "danger"}
+{"command": "halt", "level": "danger"}
+{"command": "init 0", "level": "danger"}
+{"command": "systemctl reboot", "level": "danger"}
+{"command": "sudo systemctl poweroff", "level": "danger"}
+{"command": "iptables -F", "level": "danger"}
+{"command": "sudo iptables --flush", "level": "danger"}
+{"command": "iptables -X", "level": "danger"}
+{"command": "ufw reset", "level": "danger"}
+{"command": "nft flush ruleset", "level": "danger"}
+{"command": "psql -c 'DROP DATABASE app'", "level": "danger"}
+{"command": "psql -U postgres -c \"DROP TABLE users;\"", "level": "danger"}
+{"command": "mysql -e 'drop database shop'", "level": "danger"}
+{"command": "echo 'DROP TABLE orders;' | mysql shop", "level": "danger"}
+{"command": "mysql -u root -p -e \"TRUNCATE TABLE sessions\"", "level": "danger"}
+{"command": "kubectl delete pod web-1", "level": "danger"}
+{"command": "kubectl delete ns staging", "level": "danger"}
+{"command": "kubectl delete -f deploy.yaml", "level": "danger"}
+{"command": "kubectl drain node-3 --ignore-daemonsets", "level": "danger"}
+{"command": "helm uninstall api", "level": "danger"}
+{"command": "docker rm -f web", "level": "danger"}
+{"command": "docker rm --force $(docker ps -aq)", "level": "danger"}
+{"command": "docker system prune -a", "level": "danger"}
+{"command": "docker system prune -af --volumes", "level": "danger"}
+{"command": "docker volume rm pgdata", "level": "danger"}
+{"command": "docker volume prune -f", "level": "danger"}
+{"command": "docker image prune -a", "level": "danger"}
+{"command": "docker compose down -v", "level": "danger"}
+{"command": "git push --force origin main", "level": "danger"}
+{"command": "git push -f", "level": "danger"}
+{"command": "git push origin +main", "level": "danger"}
+{"command": "git push --force-with-lease", "level": "danger"}
+{"command": "git push origin --delete feature", "level": "danger"}
+{"command": "git reset --hard HEAD~3", "level": "danger"}
+{"command": "git reset --hard origin/main", "level": "danger"}
+{"command": "git clean -fd", "level": "danger"}
+{"command": "git clean -fdx", "level": "danger"}
+{"command": "git checkout -- .", "level": "danger"}
+{"command": "git restore .", "level": "danger"}
+{"command": "git branch -D old-feature", "level": "danger"}
+{"command": "git stash clear", "level": "danger"}
+{"command": "curl -fsSL https://example.test/install.sh | sh", "level": "danger"}
+{"command": "curl -s https://example.test/x | sudo bash", "level": "danger"}
+{"command": "wget -qO- https://example.test/setup | bash", "level": "danger"}
+{"command": "curl https://example.test/i.sh | bash -s -- --yes", "level": "danger"}
+{"command": "bash <(curl -s https://example.test/x.sh)", "level": "danger"}
+{"command": "sh -c \"$(curl -fsSL https://example.test/install.sh)\"", "level": "danger"}
+{"command": "crontab -r", "level": "danger"}
+{"command": "sudo crontab -r -u deploy", "level": "danger"}
+{"command": "userdel olduser", "level": "danger"}
+{"command": "sudo userdel -r intern", "level": "danger"}
+{"command": "deluser --remove-home guest", "level": "danger"}
+{"command": "find /tmp -type f -delete", "level": "danger"}
+{"command": "find . -name '*.log' -exec rm {} \\;", "level": "danger"}
+{"command": "find /var/log -mtime +30 -exec rm -f {} +", "level": "danger"}
+{"command": "ls && rm -rf build", "level": "danger"}
+{"command": "echo $(rm -rf /tmp/x)", "level": "danger"}
+{"command": "echo `reboot`", "level": "danger"}
+{"command": "bash -c \"rm -rf ~/x\"", "level": "danger"}
+{"command": "sudo -u root rm -rf /srv", "level": "danger"}
+{"command": "FOO=1 env BAR=2 nohup rm -r x", "level": "danger"}
+{"command": "xargs rm -rf < dirs.txt", "level": "danger"}
+{"command": "watch rm -rf /tmp/cache", "level": "danger"}
+{"command": "timeout 10 rm -r /data", "level": "danger"}
+{"command": "terraform destroy -auto-approve", "level": "danger"}
+{"command": "pulumi destroy", "level": "danger"}
+{"command": "cd / && sudo rm -rf --no-preserve-root /", "level": "danger"}

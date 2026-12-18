@@ -1,0 +1,93 @@
+//! The models Tero can use. A provider turns a [`Prompt`] into a stream of
+//! text; everything else (what is sent, how the answer is read and rated)
+//! is [`crate::run`]'s, so every provider keeps the same rules.
+
+pub mod fake;
+
+use crate::AiError;
+use crate::prompt::Prompt;
+use futures::stream::BoxStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    /// The system's own model, on this computer.
+    OnDevice,
+    /// An OpenAI-compatible server on this computer or network.
+    LocalServer,
+    Anthropic,
+    /// An OpenAI-compatible service in the cloud.
+    CloudCompatible,
+}
+
+impl ProviderKind {
+    /// Whether text leaves this computer (the send preview is shown).
+    pub fn is_cloud(self) -> bool {
+        matches!(
+            self,
+            ProviderKind::Anthropic | ProviderKind::CloudCompatible
+        )
+    }
+
+    /// How long to wait for the first text, and for the whole answer.
+    pub fn timeouts(self) -> (Duration, Duration) {
+        match self {
+            ProviderKind::OnDevice => (Duration::from_secs(5), Duration::from_secs(30)),
+            ProviderKind::LocalServer => (Duration::from_secs(15), Duration::from_secs(60)),
+            ProviderKind::Anthropic | ProviderKind::CloudCompatible => {
+                (Duration::from_secs(20), Duration::from_secs(60))
+            }
+        }
+    }
+}
+
+/// Whether a provider can answer now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    Ready,
+    Unavailable(Unready),
+}
+
+/// Why a provider cannot answer, each shown in Settings › AI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unready {
+    /// This computer cannot run the system model.
+    NotSupported,
+    /// The system's AI is turned off in its settings.
+    TurnedOff,
+    /// The system model is still downloading or preparing.
+    Preparing,
+    /// No key, or no server address, is set.
+    NotSetUp,
+    /// The server or service did not answer.
+    Unreachable,
+}
+
+/// Stops a running task. Cheap to clone; every clone stops the same task.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// A model. Built on first use, never at start.
+#[async_trait::async_trait]
+pub trait Provider: Send + Sync {
+    fn kind(&self) -> ProviderKind;
+    async fn availability(&self) -> Availability;
+    /// The answer's text in pieces, as they arrive. Dropping the stream
+    /// stops the request.
+    fn generate(&self, prompt: Prompt) -> BoxStream<'static, Result<String, AiError>>;
+}

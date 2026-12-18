@@ -58,25 +58,36 @@ crates/tero-ai/
 
 ### Types
 
+As built in `crates/tero-ai` (2026-12-19):
+
 ```rust
 pub enum Task {
-    Explain { text: Prepared },
-    Fix { command: Prepared, output: Prepared, exit: Option<i32> },
-    Ask { words: String, host: HostFacts },
+    Explain { text: Prepared, host: HostFacts },
+    Fix { command: Prepared, output: Prepared, exit: Option<i32>, host: HostFacts },
+    Ask { words: Prepared, host: HostFacts },
 }
-pub struct HostFacts { os: Option<Os>, shell: Option<String> } // from the session, never guessed by a model
-pub enum Event { Started, Text(String), Done(Answer), Failed(AiError) }
+pub struct HostFacts { label: String, os: Option<String>, shell: Option<String> } // from the session, never guessed by a model
+pub enum Event { Started, Text(String /* the answer so far */), Done(Answer), Failed(AiError) }
 pub enum Answer {
     Explanation { text: String },
-    Command { line: String, note: String, danger: danger::Level, reason: Option<&'static str> },
+    Command { line: String, note: String, danger: danger::Verdict },
 }
 #[async_trait] pub trait Provider: Send + Sync {
     fn kind(&self) -> ProviderKind;
-    async fn availability(&self) -> Availability;          // Ready, or Unavailable(reason)
-    fn run(&self, task: Task, cancel: CancelToken) -> BoxStream<'static, Event>;
+    async fn availability(&self) -> Availability;          // Ready, or Unavailable(Unready)
+    fn generate(&self, prompt: Prompt) -> BoxStream<'static, Result<String, AiError>>;
 }
+pub fn run(provider: Arc<dyn Provider>, task: Task, cancel: CancelToken) -> BoxStream<'static, Event>;
 ```
 
+- **One runner for every provider.** A provider only turns a prompt into
+  text. `run` builds the prompt, applies the timeouts and cancellation,
+  then reads and rates the answer. The rules (fencing, parsing, the
+  danger rating) therefore cannot differ between providers.
+- **Ask's words are prepared too**, so a secret typed into a request is
+  masked like any other text.
+- `provider::fake::Fake` answers from a script, for tests, the gallery and
+  screenshots.
 - **Streaming:** every provider streams. The UI shows text as it arrives.
 - **Cancellation:** `CancelToken` is checked between chunks. Dropping the stream aborts the request: the HTTP body is dropped, and the on-device session is cancelled.
 - **Timeouts:**

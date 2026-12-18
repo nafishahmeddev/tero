@@ -1,0 +1,139 @@
+//! Tero's AI layer, with no UI: what may leave this computer and in what
+//! form ([`context`], [`clean`], [`mask`]), how a suggested command is
+//! rated ([`danger`]), what the model is told ([`prompt`]) and how its
+//! answer is read ([`parse`]), and the providers that run a model
+//! ([`provider`]). [`run`] ties them together into one stream of
+//! [`Event`]s. The plan and its rules: docs/design/ai-v0.2.md.
+//!
+//! The rules this crate keeps, each tested:
+//! - Nothing a model writes runs by itself: an answer is text, and this
+//!   crate has no way to press Enter.
+//! - Only a [`context::Prepared`] reaches a prompt, and only
+//!   [`context::prepare`] makes one: cleaned, masked, and refused for a
+//!   host set to never send.
+//! - The danger rating comes from [`danger::classify`], never from the
+//!   model.
+//! - Server text is fenced as data in every prompt.
+
+pub mod audit;
+pub mod clean;
+pub mod context;
+pub mod danger;
+pub mod mask;
+pub mod parse;
+pub mod prompt;
+pub mod provider;
+mod run;
+
+pub use context::{AiPolicy, Prepared, Source};
+pub use provider::{Availability, CancelToken, Provider, ProviderKind};
+pub use run::run;
+
+/// What the person asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Task {
+    /// What a selection of output or a command means.
+    Explain { text: Prepared, host: HostFacts },
+    /// A command for one that failed, from its output.
+    Fix {
+        command: Prepared,
+        output: Prepared,
+        exit: Option<i32>,
+        host: HostFacts,
+    },
+    /// Plain words in, one command out.
+    Ask { words: Prepared, host: HostFacts },
+}
+
+impl Task {
+    pub fn kind(&self) -> TaskKind {
+        match self {
+            Task::Explain { .. } => TaskKind::Explain,
+            Task::Fix { .. } => TaskKind::Fix,
+            Task::Ask { .. } => TaskKind::Ask,
+        }
+    }
+
+    pub fn host(&self) -> &HostFacts {
+        match self {
+            Task::Explain { host, .. } | Task::Fix { host, .. } | Task::Ask { host, .. } => host,
+        }
+    }
+
+    /// Secrets masked across everything the task sends.
+    pub fn masked(&self) -> usize {
+        match self {
+            Task::Explain { text, .. } => text.masked(),
+            Task::Fix {
+                command, output, ..
+            } => command.masked() + output.masked(),
+            Task::Ask { words, .. } => words.masked(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Explain,
+    Fix,
+    Ask,
+}
+
+/// What Tero knows about the host from the session itself. A model never
+/// fills these in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostFacts {
+    /// The name the person gave the host, shown in the fence.
+    pub label: String,
+    /// The system seen at sign-in, such as "Ubuntu 24.04".
+    pub os: Option<String>,
+    /// The remote login shell, such as "bash", when known.
+    pub shell: Option<String>,
+}
+
+/// One step of a running task, in order: `Started`, any number of `Text`,
+/// then `Done` or `Failed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Started,
+    /// The answer so far, whole (not a piece to append).
+    Text(String),
+    Done(Answer),
+    Failed(AiError),
+}
+
+/// A finished answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Explanation {
+        text: String,
+    },
+    /// A command to place at the prompt, typed but never entered.
+    Command {
+        line: String,
+        note: String,
+        danger: danger::Verdict,
+    },
+}
+
+/// Why a task did not finish. Each has one fixed sentence for the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AiError {
+    #[error("This model isn't available right now.")]
+    Unavailable,
+    #[error("Can't reach the model. Check the connection and try again.")]
+    Offline,
+    #[error("The model's service refused the key. Check it in Settings › AI.")]
+    Auth,
+    #[error("The model took too long. Try again.")]
+    Slow,
+    #[error("The model didn't return a command. Try rewording.")]
+    Refused,
+    #[error("This is too long to send. Select less and try again.")]
+    TooLong,
+    #[error("Stopped.")]
+    Cancelled,
+    #[error("Something went wrong with the model. Try again.")]
+    Other,
+}
