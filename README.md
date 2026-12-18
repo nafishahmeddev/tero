@@ -37,7 +37,7 @@
   - Finds the keys in `~/.ssh` and reads OpenSSH and PuTTY keys.
   - Saved passwords and passphrases go in the system keychain: macOS Keychain, Windows Credential Manager, or Secret Service on Linux.
 - **Known hosts:** Tero asks before trusting a new server, keeps its own `known_hosts`, reads OpenSSH's, and lets you forget a key.
-- **Local terminal**, **snippets**, a **connection log**, and **keyboard shortcuts** that follow each platform's conventions.
+- **Local terminal** (macOS and Linux; Windows not yet), **snippets**, a **connection log**, and **keyboard shortcuts** that follow each platform's conventions.
 - **First run:** a short guided setup that creates your first safe, brings in your existing hosts and picks a look.
 - **Pure Rust:** `russh` on `ring`, no OpenSSL, one binary.
 

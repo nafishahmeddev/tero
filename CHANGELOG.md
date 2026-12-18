@@ -30,7 +30,7 @@ The first public version.
   - Split right or down, with drag to rearrange.
   - Maximise a pane.
   - Broadcast typing to every pane of a tab.
-- **Local terminal** tabs.
+- **Local terminal** tabs on macOS and Linux.
 - **SFTP:** a two-pane browser with transfers and progress.
 - **Port forwarding:** local, remote and dynamic SOCKS5 rules per host.
 - **Keys:**

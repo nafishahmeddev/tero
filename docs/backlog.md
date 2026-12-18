@@ -71,6 +71,8 @@ the running app. Priority: H (daily use), M (often), L (now and then).
 
 ## Window and app
 
+- [ ] M Windows: a local terminal (ConPTY); until then the action should be disabled there, not fail.
+
 - [ ] L A notification history behind a bell in the title bar.
 - [ ] L Traffic lights: decide AppKit's placement or an inset token.
 - [ ] M Settings: local shell path, SFTP default apps, safes.

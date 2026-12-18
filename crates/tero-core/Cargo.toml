@@ -5,7 +5,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
@@ -38,11 +37,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 directories = "6"
 tracing = "0.1"
 async-trait = "0.1"
-# The local terminal's PTY: alacritty's own spawning code, already linked
-# for the terminal engine (tero-term), so no new code in the binary.
-alacritty_terminal = "0.26"
-# Hanging up a local shell's process group (already linked).
-libc = "0.2"
 # Sealing safes: AES-256-GCM, Argon2id for a safe's password, SHA-256 to
 # notice a safe changed on disk; getrandom's system RNG also seeds new SSH
 # keys. All pure Rust and already linked by russh.
@@ -51,6 +45,13 @@ argon2 = "0.6"
 base64 = "0.22"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 sha2 = "0.11"
+
+# The local terminal (`local.rs`) is Unix only: its PTY is alacritty's own
+# spawning code, already linked for the terminal engine (tero-term), and
+# libc hangs up a local shell's process group.
+[target.'cfg(unix)'.dependencies]
+alacritty_terminal = "0.26"
+libc = "0.2"
 
 # Saved passwords live in the OS credential store (macOS Keychain, Windows
 # Credential Manager, Secret Service on Linux), never in the safe file.

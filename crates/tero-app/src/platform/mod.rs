@@ -35,15 +35,14 @@ pub fn caps_lock() -> bool {
 }
 
 /// What a double-click on the title bar's empty space does. Only macOS
-/// has a setting that picks something other than zoom.
+/// has a setting that picks something other than zoom, so the other
+/// choices exist only there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "only macOS's setting picks Minimize or Nothing")
-)]
 pub enum DoubleClick {
     Zoom,
+    #[cfg(target_os = "macos")]
     Minimize,
+    #[cfg(target_os = "macos")]
     Nothing,
 }
 

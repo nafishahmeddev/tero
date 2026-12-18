@@ -274,9 +274,11 @@ impl App {
         use crate::platform::DoubleClick;
         match DoubleClick::current() {
             DoubleClick::Zoom => iced::window::latest().and_then(iced::window::toggle_maximize),
+            #[cfg(target_os = "macos")]
             DoubleClick::Minimize => {
                 iced::window::latest().and_then(|id| iced::window::minimize(id, true))
             }
+            #[cfg(target_os = "macos")]
             DoubleClick::Nothing => Task::none(),
         }
     }
