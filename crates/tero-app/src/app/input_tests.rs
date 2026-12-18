@@ -115,12 +115,21 @@ impl Fixture {
     }
 }
 
-fn primary() -> Modifiers {
-    if cfg!(target_os = "macos") {
-        Modifiers::LOGO
-    } else {
-        Modifiers::CTRL | Modifiers::SHIFT
-    }
+/// The modifiers of the shortcut Settings › Shortcuts names `name`, on
+/// the platform the tests run on, so each test presses the chord the
+/// keymap defines there.
+fn held(name: &str) -> Modifiers {
+    let binding = crate::keymap::BINDINGS
+        .iter()
+        .find(|b| b.name == name)
+        .unwrap_or_else(|| panic!("no shortcut named {name}"));
+    let mods = binding.chords(crate::keymap::Platform::CURRENT)[0].mods;
+    let mut m = Modifiers::empty();
+    m.set(Modifiers::LOGO, mods.cmd);
+    m.set(Modifiers::CTRL, mods.ctrl);
+    m.set(Modifiers::ALT, mods.alt);
+    m.set(Modifiers::SHIFT, mods.shift);
+    m
 }
 
 /// A point inside `r`, at fractions of its width and height.
@@ -136,7 +145,7 @@ fn settings_opens_by_key_and_gear_and_closes_by_escape_and_scrim() {
     let mut scene = canvas.scene(WINDOW);
     let mut f = fixture("settings");
     // ⌘, opens; Esc closes.
-    f.key(Key::Character(",".into()), primary());
+    f.key(Key::Character(",".into()), held("Settings"));
     assert!(f.app.settings_open(), "the shortcut opens Settings");
     f.key(Key::Named(Named::Escape), Modifiers::empty());
     assert!(!f.app.settings_open(), "Esc closes Settings");
@@ -160,7 +169,7 @@ fn tab_walks_every_settings_field_in_order_and_back() {
     };
     let mut scene = canvas.scene(WINDOW);
     let mut f = fixture("focus");
-    f.key(Key::Character(",".into()), primary());
+    f.key(Key::Character(",".into()), held("Settings"));
     assert!(f.app.settings_open());
     // Tab reaches the app only when no field took it: it asks to move on.
     let tab = |shift: bool| {
@@ -425,7 +434,11 @@ fn a_terminal_types_plain_keys_and_leaves_shortcuts_to_the_window() {
     );
     assert!(typed(&sent), "Ctrl+K goes to the shell");
     // Clear is Tero's: the terminal does not type it.
-    let sent = scene.event(f.app.view(), key_event(k, primary(), None), Point::ORIGIN);
+    let sent = scene.event(
+        f.app.view(),
+        key_event(k, held("Clear scrollback"), None),
+        Point::ORIGIN,
+    );
     assert!(!typed(&sent), "the clear shortcut is not typed");
 }
 
@@ -442,13 +455,13 @@ fn clear_find_and_zoom_act_on_the_terminal_with_the_keyboard() {
     }
     assert!(session(&f, s).terminal.scrollback_len() > 0);
     // Larger text, twice, then as set.
-    f.key(Key::Character("=".into()), primary());
-    f.key(Key::Character("=".into()), primary());
+    f.key(Key::Character("=".into()), held("Larger text"));
+    f.key(Key::Character("=".into()), held("Larger text"));
     assert_eq!(session(&f, s).zoom, 2);
-    f.key(Key::Character("0".into()), primary());
+    f.key(Key::Character("0".into()), held("Text size as set"));
     assert_eq!(session(&f, s).zoom, 0);
     // Find opens the bar; typing finds; Esc closes the bar only.
-    f.key(Key::Character("f".into()), primary());
+    f.key(Key::Character("f".into()), held("Find"));
     assert!(session(&f, s).find.is_some());
     f.send(vec![Message::Session(
         s,
@@ -466,7 +479,7 @@ fn clear_find_and_zoom_act_on_the_terminal_with_the_keyboard() {
     assert!(session(&f, s).find.is_none());
     assert_eq!(f.app.screen, Screen::Sessions);
     // Clear: the scrollback goes, the prompt stays.
-    f.key(Key::Character("k".into()), primary());
+    f.key(Key::Character("k".into()), held("Clear scrollback"));
     assert_eq!(session(&f, s).terminal.scrollback_len(), 0);
     assert_eq!(session(&f, s).terminal.screen_text().trim(), "$");
 }
@@ -476,7 +489,7 @@ fn terminal_keys_do_nothing_away_from_a_terminal() {
     let mut f = fixture("no-terminal");
     let s = live(&mut f);
     f.app.screen = Screen::Hosts;
-    f.key(Key::Character("=".into()), primary());
+    f.key(Key::Character("=".into()), held("Larger text"));
     assert_eq!(
         f.app.sessions.iter().find(|x| x.id == s).map(|x| x.zoom),
         Some(0)
@@ -980,7 +993,7 @@ fn first_run_makes_a_password_safe_and_brings_in_what_was_picked() {
     assert!(!fx.dir.join("safes").exists(), "no safe is made by itself");
 
     fx.key(Key::Named(Named::Escape), Modifiers::empty());
-    fx.key(Key::Character("t".into()), primary());
+    fx.key(Key::Character("t".into()), held("New tab"));
     assert_eq!(
         step(&fx),
         Some(At::Welcome),
@@ -1149,9 +1162,9 @@ fn typing_reaches_the_shell_in_front_after_every_switch() {
     assert_eq!(typed(&mut f, &mut scene), Some(a), "after clicking tab a");
 
     // Tab keys: the next tab, and the first by number.
-    f.key(Key::Character("2".into()), primary());
+    f.key(Key::Character("2".into()), held("Show tab 1–9"));
     assert_eq!(typed(&mut f, &mut scene), Some(b), "after ⌘2");
-    f.key(Key::Character("1".into()), primary());
+    f.key(Key::Character("1".into()), held("Show tab 1–9"));
     assert_eq!(typed(&mut f, &mut scene), Some(a), "after ⌘1");
 
     // Away to Hosts and back.
@@ -1161,7 +1174,12 @@ fn typing_reaches_the_shell_in_front_after_every_switch() {
     assert_eq!(typed(&mut f, &mut scene), Some(a), "back from Hosts");
 
     // Settings opened by key and closed by Esc.
-    press(&mut f, &mut scene, Key::Character(",".into()), primary());
+    press(
+        &mut f,
+        &mut scene,
+        Key::Character(",".into()),
+        held("Settings"),
+    );
     assert!(f.app.settings_open());
     assert_eq!(typed(&mut f, &mut scene), None, "Settings has the keys");
     press(
@@ -1191,7 +1209,7 @@ fn typing_reaches_the_shell_in_front_after_every_switch() {
     // task does); Esc in the field closes the bar in one press.
     let find_field =
         || focusable::focus::<()>(iced::widget::Id::new(crate::screen::sessions::FIND_FIELD));
-    press(&mut f, &mut scene, Key::Character("f".into()), primary());
+    press(&mut f, &mut scene, Key::Character("f".into()), held("Find"));
     scene.operate(f.app.view(), find_field());
     assert_eq!(typed(&mut f, &mut scene), None, "find has the keys");
     press(
@@ -1207,7 +1225,7 @@ fn typing_reaches_the_shell_in_front_after_every_switch() {
     // Find open, then a press in the terminal: the terminal types (Esc
     // included, for the program in it); a press back in the field gives
     // the field the keys again.
-    press(&mut f, &mut scene, Key::Character("f".into()), primary());
+    press(&mut f, &mut scene, Key::Character("f".into()), held("Find"));
     scene.operate(f.app.view(), find_field());
     let pane = f.bounds(&mut scene, pane_mark(a));
     f.click(&mut scene, at(pane, 0.5, 0.75));
@@ -1287,7 +1305,12 @@ fn a_shortcut_in_a_field_is_not_typed_into_it() {
     );
     assert_eq!(f.app.hosts.search, "w", "plain keys type");
     let tabs = f.app.tabs.iter().count();
-    press(&mut f, &mut scene, Key::Character("l".into()), primary());
+    press(
+        &mut f,
+        &mut scene,
+        Key::Character("l".into()),
+        held("Local terminal"),
+    );
     assert_eq!(f.app.hosts.search, "w", "⌘L is not typed");
     assert_eq!(
         f.app.tabs.iter().count(),
