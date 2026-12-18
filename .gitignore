@@ -1,0 +1,21 @@
+# Build output
+/target
+/dist
+/screenshots
+*.zip
+*.dmg
+
+# Local working notes, kept on the maintainer's machine only
+/CLAUDE.md
+/docs/HANDOFF.md
+
+# Editors and the OS
+.DS_Store
+.idea/
+.vscode/
+.openidea/
+*.swp
+
+# Local environment
+.env
+.env.*

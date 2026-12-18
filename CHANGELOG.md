@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to Tero are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - not yet released
+
+The first public version.
+
+### Added
+
+- **Hosts:**
+  - Grid and list views, groups, tags and search.
+  - Jump-host chains.
+  - Import from `~/.ssh/config`.
+  - An operating-system mark on each host.
+- **Safes:** encrypted stores (AES-256-GCM) for hosts, keys and snippets.
+  - Optional password (Argon2id) so a safe opens on another computer.
+  - Several safes, chosen from the title bar.
+  - Moving a host between safes.
+- **First run:** a guided setup that creates the first safe with its password, brings in hosts and keys from `~/.ssh`, and picks a theme.
+- **Terminal:**
+  - A GPU-drawn emulator (alacritty_terminal) with 256 and true colour.
+  - Mouse selection, copy and paste, scrollback and find.
+  - 35 colour schemes, with a font and scheme per host.
+- **Split view:**
+  - Split right or down, with drag to rearrange.
+  - Maximise a pane.
+  - Broadcast typing to every pane of a tab.
+- **Local terminal** tabs.
+- **SFTP:** a two-pane browser with transfers and progress.
+- **Port forwarding:** local, remote and dynamic SOCKS5 rules per host.
+- **Keys:**
+  - Discovery in `~/.ssh` and import of OpenSSH and PuTTY keys.
+  - Passwords and passphrases saved in the system keychain.
+- **Known hosts:** a trust prompt with the key's fingerprint, and a page to forget a host.
+- **Snippets** and a **connection log**.
+- **Settings:** Night and Day themes, terminal font, size, line height, cursor and scrollback.
+- **Keyboard shortcuts** per platform, listed in Settings.
+- **Packages:** macOS (`.app`, `.dmg`), Linux (`.deb`, `.tar.gz`) and Windows (`.zip`), built by GitHub Actions.
+
+[Unreleased]: https://github.com/nafishahmeddev/tero/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/nafishahmeddev/tero/releases/tag/v0.1.0

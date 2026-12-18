@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = ["crates/tero-core", "crates/tero-ui", "crates/tero-term", "crates/tero-app", "crates/tero-gallery"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/nafishahmeddev/tero"
+homepage = "https://github.com/nafishahmeddev/tero"
+authors = ["Nafish Ahmed"]
+
+[workspace.dependencies]
+# iced without its defaults: no OS theme detection (Tero has its own themes,
+# and detection pulls in a D-Bus stack on Linux) and no SVG/image decoding.
+iced = { version = "0.14", default-features = false, features = [
+    "wgpu",
+    "tiny-skia",
+    "crisp",
+    "web-colors",
+    "thread-pool",
+    "x11",
+    "wayland",
+    "tokio",
+] }
+
+[profile.release]
+# Size-optimised overall; the hot paths below (terminal parsing, SSH packet
+# and cipher code) stay at full speed.
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.release.package.alacritty_terminal]
+opt-level = 3
+
+[profile.release.package.vte]
+opt-level = 3
+
+[profile.release.package.tero-term]
+opt-level = 3
+
+[profile.release.package.russh]
+opt-level = 3
+
+[profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.ctr]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3

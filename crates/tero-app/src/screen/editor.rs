@@ -1,0 +1,494 @@
+//! The host editor: the side pane where a host is made or changed. Changes
+//! to a saved host are kept as they are typed (when they are valid); a
+//! new host is saved with Save or Connect.
+use super::appearance;
+use crate::look::LookEdit;
+use iced::widget::{column, row, rule};
+use iced::{Length, alignment};
+use std::fmt;
+use tero_core::appearance::{LookOverride, TerminalLook};
+use tero_core::{Auth, Host, Safe};
+use tero_ui::components::{
+    Button, SidePane, TextField, TileSize, add_tags, form_section, inline_field, menu_button,
+    segmented, select, tag_input, tile, typography,
+};
+use tero_ui::style::text::Class as TextClass;
+use tero_ui::{Element, Icon, Theme, Tone, tokens};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthKind {
+    Agent,
+    Key,
+    Password,
+}
+
+/// An option in a pick list: an id with a display label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub id: Option<Uuid>,
+    pub label: String,
+}
+
+impl fmt::Display for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// The editor's two pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Connection,
+    Appearance,
+}
+
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub page: Page,
+    /// This host's own terminal look.
+    pub appearance: LookOverride,
+    pub id: Option<Uuid>,
+    pub label: String,
+    pub hostname: String,
+    pub port: String,
+    pub username: String,
+    pub auth: AuthKind,
+    pub identity: Option<Uuid>,
+    pub jump: Option<Uuid>,
+    pub group: String,
+    pub tags: Vec<String>,
+    /// The tag being typed, not yet a chip.
+    pub tag_draft: String,
+    pub error: Option<String>,
+    /// Fields of the original host we do not edit here (tunnels, keepalive).
+    base: Option<Host>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Label(String),
+    Hostname(String),
+    Port(String),
+    Username(String),
+    Auth(AuthKind),
+    Identity(Choice),
+    Jump(Choice),
+    Group(String),
+    TagDraft(String),
+    AddTag,
+    RemoveTag(usize),
+    Page(Page),
+    Look(LookEdit),
+    /// Save a new host; `connect` opens a session to it too.
+    Create {
+        connect: bool,
+    },
+    Connect,
+    Close,
+    /// ⋯ pressed: open the host's menu at this point.
+    Menu(iced::Point),
+}
+
+pub enum Action {
+    None,
+    /// A saved host changed and is still valid: keep it.
+    Changed(Box<Host>),
+    /// A new host to save, and connect to when `connect`.
+    Create {
+        host: Box<Host>,
+        connect: bool,
+    },
+    Connect(Uuid),
+    Close,
+    /// Open this host's menu at the point.
+    Menu(Uuid, iced::Point),
+}
+
+impl Form {
+    pub fn new(safe: &Safe) -> Self {
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_default();
+        let (auth, identity) = match safe.identities.first() {
+            Some(i) => (AuthKind::Key, Some(i.id)),
+            None => (AuthKind::Agent, None),
+        };
+        Self {
+            page: Page::Connection,
+            appearance: LookOverride::default(),
+            id: None,
+            label: String::new(),
+            hostname: String::new(),
+            port: "22".into(),
+            username: user,
+            auth,
+            identity,
+            jump: None,
+            group: String::new(),
+            tags: Vec::new(),
+            tag_draft: String::new(),
+            error: None,
+            base: None,
+        }
+    }
+
+    pub fn edit(h: &Host) -> Self {
+        let (auth, identity) = match &h.auth {
+            Auth::Agent => (AuthKind::Agent, None),
+            Auth::Password => (AuthKind::Password, None),
+            Auth::Key { identity } => (AuthKind::Key, Some(*identity)),
+        };
+        Self {
+            page: Page::Connection,
+            appearance: h.appearance.clone(),
+            id: Some(h.id),
+            label: h.label.clone(),
+            hostname: h.hostname.clone(),
+            port: h.port.to_string(),
+            username: h.username.clone(),
+            auth,
+            identity,
+            jump: h.jump_via,
+            group: h.group.clone().unwrap_or_default(),
+            tags: h.tags.clone(),
+            tag_draft: String::new(),
+            error: None,
+            base: Some(h.clone()),
+        }
+    }
+
+    fn build(&self) -> Result<Host, String> {
+        let hostname = self.hostname.trim();
+        if hostname.is_empty() {
+            return Err("Hostname is required".into());
+        }
+        let port: u16 = self
+            .port
+            .trim()
+            .parse()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("Port must be a number between 1 and 65535")?;
+        let username = self.username.trim();
+        if username.is_empty() {
+            return Err("Username is required".into());
+        }
+        let auth = match self.auth {
+            AuthKind::Agent => Auth::Agent,
+            AuthKind::Password => Auth::Password,
+            AuthKind::Key => Auth::Key {
+                identity: self
+                    .identity
+                    .ok_or("Choose a key, or add one in Keychain first")?,
+            },
+        };
+        let mut host = self.base.clone().unwrap_or_else(|| Host::new("", "", ""));
+        if self.jump == Some(host.id) {
+            return Err("A host can't jump through itself".into());
+        }
+        host.label = if self.label.trim().is_empty() {
+            hostname.to_string()
+        } else {
+            self.label.trim().to_string()
+        };
+        host.hostname = hostname.to_string();
+        host.port = port;
+        host.username = username.to_string();
+        host.auth = auth;
+        host.jump_via = self.jump;
+        host.group = Some(self.group.trim().to_string()).filter(|g| !g.is_empty());
+        let mut tags = self.tags.clone();
+        add_tags(&mut tags, &self.tag_draft);
+        host.tags = tags;
+        host.appearance = self.appearance.clone();
+        Ok(host)
+    }
+}
+
+pub fn update(form: &mut Form, msg: Message) -> Action {
+    match msg {
+        Message::Label(v) => form.label = v,
+        Message::Hostname(v) => form.hostname = v,
+        Message::Port(v) => form.port = v.chars().filter(char::is_ascii_digit).take(5).collect(),
+        Message::Username(v) => form.username = v,
+        Message::Auth(a) => form.auth = a,
+        Message::Identity(c) => form.identity = c.id,
+        Message::Jump(c) => form.jump = c.id,
+        Message::Group(v) => form.group = v,
+        Message::TagDraft(v) => {
+            // A comma ends a tag.
+            if v.contains(',') {
+                add_tags(&mut form.tags, &v);
+                form.tag_draft.clear();
+            } else {
+                form.tag_draft = v;
+            }
+        }
+        Message::AddTag => {
+            add_tags(&mut form.tags, &form.tag_draft);
+            form.tag_draft.clear();
+        }
+        Message::RemoveTag(i) => {
+            if i < form.tags.len() {
+                form.tags.remove(i);
+            }
+        }
+        Message::Page(p) => {
+            form.page = p;
+            return Action::None;
+        }
+        Message::Look(edit) => edit.apply_to(&mut form.appearance),
+        Message::Close => return Action::Close,
+        Message::Menu(at) => {
+            return match form.id {
+                Some(id) => Action::Menu(id, at),
+                None => Action::None,
+            };
+        }
+        Message::Connect => {
+            if let Some(id) = form.id {
+                return Action::Connect(id);
+            }
+            return create(form, true);
+        }
+        Message::Create { connect } => return create(form, connect),
+    }
+    // A saved host keeps every valid change; a new one waits for Save.
+    // A saved host's change that can't be kept says why at once: it is
+    // never dropped without a word.
+    match form.build() {
+        Ok(host) => {
+            form.error = None;
+            if form.id.is_some() {
+                return Action::Changed(Box::new(host));
+            }
+        }
+        Err(e) if form.id.is_some() => form.error = Some(e),
+        Err(_) => {}
+    }
+    Action::None
+}
+
+fn create(form: &mut Form, connect: bool) -> Action {
+    match form.build() {
+        Ok(host) => Action::Create {
+            host: Box::new(host),
+            connect,
+        },
+        Err(e) => {
+            form.error = Some(e);
+            Action::None
+        }
+    }
+}
+
+/// What the Appearance page needs from the app.
+pub struct LookContext<'a> {
+    /// The app-wide look this host falls back to.
+    pub below: &'a TerminalLook,
+    pub installed: &'a [String],
+    pub theme: &'a Theme,
+}
+
+pub fn view<'a>(form: &'a Form, safe: &'a Safe, lx: LookContext<'a>) -> Element<'a, Message> {
+    let pages = segmented(
+        &[
+            (Page::Connection, "Connection"),
+            (Page::Appearance, "Appearance"),
+        ],
+        form.page,
+        Message::Page,
+    );
+    let body: Element<'a, Message> = match form.page {
+        Page::Connection => connection(form, safe),
+        Page::Appearance => appearance::full(
+            appearance::Look {
+                effective: tero_core::appearance::resolve(lx.below, [&form.appearance]),
+                host: Some(&form.appearance),
+                below: lx.below,
+                installed: lx.installed,
+                theme: lx.theme,
+                picker: appearance::Picker::List,
+            },
+            Message::Look,
+        ),
+    };
+
+    let mut footer = column![].spacing(tokens::form::FIELD_GAP);
+    if let Some(e) = &form.error {
+        footer = footer.push(typography::small(e.as_str()).class(TextClass::Tone(Tone::Danger)));
+    }
+    let footer = footer.push(match form.id {
+        Some(_) => Element::from(Button::primary("Connect").fill().on_press(Message::Connect)),
+        None => row![
+            Button::secondary("Save")
+                .fill()
+                .on_press(Message::Create { connect: false }),
+            Button::primary("Connect")
+                .fill()
+                .on_press(Message::Create { connect: true }),
+        ]
+        .spacing(tokens::form::BUTTON_GAP)
+        .into(),
+    });
+
+    SidePane {
+        title: if form.id.is_some() {
+            "Edit host"
+        } else {
+            "New host"
+        },
+        // The host's less frequent actions sit behind ⋯.
+        actions: form
+            .id
+            .map(|_| menu_button(Icon::More, "More", Message::Menu))
+            .into_iter()
+            .collect(),
+        on_close: Message::Close,
+        body: column![pages, body].spacing(tokens::form::GROUP_GAP).into(),
+        footer: Some(footer.into()),
+    }
+    .into()
+}
+
+/// Where the host is, what it is called, and how to sign in.
+fn connection<'a>(form: &'a Form, safe: &'a Safe) -> Element<'a, Message> {
+    let identities: Vec<Choice> = safe
+        .identities
+        .iter()
+        .map(|i| Choice {
+            id: Some(i.id),
+            label: i.label.clone(),
+        })
+        .collect();
+    let selected_identity = identities.iter().find(|c| c.id == form.identity).cloned();
+    let mut jumps = vec![Choice {
+        id: None,
+        label: "Direct (no jump host)".into(),
+    }];
+    jumps.extend(
+        safe.hosts
+            .iter()
+            .filter(|h| Some(h.id) != form.id)
+            .map(|h| Choice {
+                id: Some(h.id),
+                label: h.label.clone(),
+            }),
+    );
+    let selected_jump = jumps.iter().find(|c| c.id == form.jump).cloned();
+
+    let auth_detail: Element<'a, Message> = match form.auth {
+        AuthKind::Key if identities.is_empty() => {
+            typography::small("No keys yet. Add one in Keychain, or use the SSH agent.").into()
+        }
+        AuthKind::Key => select(identities, selected_identity, Message::Identity)
+            .placeholder("Choose a key")
+            .width(Length::Fill)
+            .into(),
+        AuthKind::Agent => typography::small("Uses the keys loaded in your SSH agent.").into(),
+        AuthKind::Password => typography::small(
+            "Asked for when connecting, and kept in the system keychain if you choose.",
+        )
+        .into(),
+    };
+
+    // The tile shows what the host is, once a session has seen its OS.
+    let glyph = form
+        .base
+        .as_ref()
+        .map(super::host_glyph)
+        .unwrap_or_else(|| Icon::Host.into());
+    let tone = form
+        .base
+        .as_ref()
+        .map(super::host_tone)
+        .unwrap_or(Tone::Accent);
+    let address = form_section(
+        Some("Address"),
+        row![
+            tile(glyph, tone, TileSize::Md),
+            TextField::new("IP or hostname", &form.hostname)
+                .mono()
+                .on_input(Message::Hostname),
+        ]
+        .spacing(tokens::form::FIELD_GAP)
+        .align_y(alignment::Vertical::Center),
+    );
+    let general = form_section(
+        Some("General"),
+        column![
+            TextField::new("Label", &form.label)
+                .icon(Icon::Tag)
+                .on_input(Message::Label),
+            TextField::new("Group", &form.group)
+                .icon(Icon::Folder)
+                .on_input(Message::Group),
+            tag_input(
+                &form.tags,
+                &form.tag_draft,
+                super::tag_tone,
+                Message::TagDraft,
+                Message::AddTag,
+                Message::RemoveTag,
+            ),
+        ]
+        .spacing(tokens::form::FIELD_GAP),
+    );
+    let ssh = form_section(
+        None,
+        column![
+            inline_field("SSH on", &form.port, "port", Message::Port),
+            rule::horizontal(1),
+            typography::label("Credentials").class(TextClass::Primary),
+            TextField::new("Username", &form.username)
+                .icon(Icon::User)
+                .on_input(Message::Username),
+            segmented(
+                &[
+                    (AuthKind::Key, "Key"),
+                    (AuthKind::Agent, "Agent"),
+                    (AuthKind::Password, "Password")
+                ],
+                form.auth,
+                Message::Auth
+            ),
+            auth_detail,
+        ]
+        .spacing(tokens::form::FIELD_GAP),
+    );
+    let jump = form_section(
+        Some("Jump host"),
+        select(jumps, selected_jump, Message::Jump).width(Length::Fill),
+    );
+    let mut sections = column![address, general, ssh, jump].spacing(tokens::form::GROUP_GAP);
+    if let Some(base) = form.base.as_ref().filter(|h| !h.tunnels.is_empty()) {
+        sections = sections.push(form_section(
+            Some("Port forwarding"),
+            column(base.tunnels.iter().map(super::tunnels::rule_row)).spacing(tokens::space::XS),
+        ));
+    }
+    sections.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_host_says_why_a_change_cannot_be_kept() {
+        let h = Host::new("web", "10.0.0.1", "deploy");
+        let mut form = Form::edit(&h);
+        assert!(matches!(
+            update(&mut form, Message::Username(String::new())),
+            Action::None
+        ));
+        assert_eq!(form.error.as_deref(), Some("Username is required"));
+        assert!(matches!(
+            update(&mut form, Message::Username("ops".into())),
+            Action::Changed(_)
+        ));
+        assert!(form.error.is_none());
+    }
+}

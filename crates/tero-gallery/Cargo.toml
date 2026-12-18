@@ -1,0 +1,16 @@
+[package]
+name = "tero-gallery"
+description = "Living style guide for the Tero design system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+tero-ui = { path = "../tero-ui" }
+iced = { workspace = true }
+tokio = { version = "1", features = ["time"] }
+png = "0.18"

@@ -1,0 +1,608 @@
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
+use std::sync::{Arc, Mutex};
+
+/// Grid size in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GridSize {
+    pub columns: usize,
+    pub lines: usize,
+}
+
+impl Dimensions for GridSize {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+/// Collects emulator events so they can be drained after each `feed`.
+#[derive(Clone, Default)]
+pub(crate) struct Listener(Arc<Mutex<Vec<Event>>>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        if let Ok(mut q) = self.0.lock() {
+            q.push(event);
+        }
+    }
+}
+
+/// Something the emulator wants the host application to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Output {
+    /// Bytes to send to the remote side (e.g. replies to terminal queries).
+    Write(Vec<u8>),
+    /// Window title changed (OSC 0/2).
+    Title(String),
+    /// Program rang the bell.
+    Bell,
+}
+
+/// How a selection grows from where the pointer went down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectKind {
+    /// Character by character (single click and drag).
+    Chars,
+    /// Whole words (double click).
+    Words,
+    /// Whole lines (triple click).
+    Lines,
+}
+
+/// A change to the text selection, in visible-screen cell coordinates.
+/// `right_half` says whether the pointer is on the right half of the cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Select {
+    Start {
+        column: u16,
+        line: u16,
+        right_half: bool,
+        kind: SelectKind,
+    },
+    Extend {
+        column: u16,
+        line: u16,
+        right_half: bool,
+    },
+    /// The pointer was released: the selection is complete.
+    Finish,
+    Clear,
+}
+
+/// Default cursor shape, used until the remote program asks for another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Cursor {
+    #[default]
+    Block,
+    Beam,
+    Underline,
+}
+
+/// User preferences that shape the emulator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Lines of history kept above the screen.
+    pub scrollback: usize,
+    pub cursor: Cursor,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            scrollback: 10_000,
+            cursor: Cursor::Block,
+        }
+    }
+}
+
+impl Options {
+    fn config(self) -> Config {
+        let shape = match self.cursor {
+            Cursor::Block => CursorShape::Block,
+            Cursor::Beam => CursorShape::Beam,
+            Cursor::Underline => CursorShape::Underline,
+        };
+        Config {
+            scrolling_history: self.scrollback,
+            default_cursor_style: CursorStyle {
+                shape,
+                blinking: false,
+            },
+            ..Config::default()
+        }
+    }
+}
+
+/// Terminal emulator state.
+pub struct Terminal {
+    pub(crate) term: Term<Listener>,
+    parser: Processor,
+    events: Listener,
+    size: GridSize,
+}
+
+impl Terminal {
+    pub fn new(columns: u16, lines: u16, options: Options) -> Self {
+        let size = GridSize {
+            columns: columns.max(2) as usize,
+            lines: lines.max(1) as usize,
+        };
+        let events = Listener::default();
+        Self {
+            term: Term::new(options.config(), &size, events.clone()),
+            parser: Processor::new(),
+            events,
+            size,
+        }
+    }
+
+    /// Apply changed preferences to a running terminal.
+    pub fn set_options(&mut self, options: Options) {
+        self.term.set_options(options.config());
+    }
+
+    /// Feed bytes received from the remote shell.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Output> {
+        self.parser.advance(&mut self.term, bytes);
+        self.drain()
+    }
+
+    fn drain(&mut self) -> Vec<Output> {
+        let events = match self.events.0.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => return Vec::new(),
+        };
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::PtyWrite(s) => Some(Output::Write(s.into_bytes())),
+                Event::Title(t) => Some(Output::Title(t)),
+                Event::ResetTitle => Some(Output::Title(String::new())),
+                Event::Bell => Some(Output::Bell),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Resize the grid. Returns true if the size actually changed.
+    pub fn resize(&mut self, columns: u16, lines: u16) -> bool {
+        let size = GridSize {
+            columns: columns.max(2) as usize,
+            lines: lines.max(1) as usize,
+        };
+        if size == self.size {
+            return false;
+        }
+        self.size = size;
+        self.term.resize(size);
+        true
+    }
+
+    pub fn columns(&self) -> u16 {
+        self.size.columns as u16
+    }
+
+    pub fn lines(&self) -> u16 {
+        self.size.lines as u16
+    }
+
+    /// Scroll the viewport through history (positive = up).
+    pub fn scroll(&mut self, lines: i32) {
+        self.term.scroll_display(Scroll::Delta(lines));
+    }
+
+    /// Jump to the oldest line kept.
+    pub fn scroll_to_top(&mut self) {
+        self.term.scroll_display(Scroll::Top);
+    }
+
+    /// Jump back to the live bottom of the output.
+    pub fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// Start, extend or clear the selection. The selection follows the text
+    /// as it scrolls.
+    pub fn select(&mut self, change: Select) {
+        let offset = self.term.grid().display_offset();
+        let at = |column: u16, line: u16| {
+            let column = (column as usize).min(self.size.columns - 1);
+            let line = (line as usize).min(self.size.lines - 1);
+            viewport_to_point(offset, Point::new(line, Column(column)))
+        };
+        let side = |right: bool| if right { Side::Right } else { Side::Left };
+        match change {
+            Select::Start {
+                column,
+                line,
+                right_half,
+                kind,
+            } => {
+                let ty = match kind {
+                    SelectKind::Chars => SelectionType::Simple,
+                    SelectKind::Words => SelectionType::Semantic,
+                    SelectKind::Lines => SelectionType::Lines,
+                };
+                self.term.selection = Some(Selection::new(ty, at(column, line), side(right_half)));
+            }
+            Select::Extend {
+                column,
+                line,
+                right_half,
+            } => {
+                let point = at(column, line);
+                if let Some(sel) = &mut self.term.selection {
+                    sel.update(point, side(right_half));
+                }
+            }
+            Select::Finish => {}
+            Select::Clear => self.term.selection = None,
+        }
+    }
+
+    /// The selected text, if anything is selected.
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    pub(crate) fn mode(&self) -> TermMode {
+        *self.term.mode()
+    }
+
+    /// `text` as the shell should receive it pasted: line ends as
+    /// Return, and wrapped as a paste when the program asked for that
+    /// (so a pasted line does not run on its own).
+    pub fn paste_bytes(&self, text: &str) -> Vec<u8> {
+        let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+        if self.mode().contains(TermMode::BRACKETED_PASTE) {
+            let clean = normalized.replace("\x1b[201~", "");
+            [b"\x1b[200~".as_slice(), clean.as_bytes(), b"\x1b[201~"].concat()
+        } else {
+            normalized.into_bytes()
+        }
+    }
+
+    /// Select everything: the scrollback and the screen.
+    pub fn select_all(&mut self) {
+        let grid = self.term.grid();
+        let history = grid.total_lines() - grid.screen_lines();
+        let top = Point::new(Line(-(history as i32)), Column(0));
+        let bottom = Point::new(
+            Line(self.size.lines as i32 - 1),
+            Column(self.size.columns - 1),
+        );
+        let mut all = Selection::new(SelectionType::Simple, top, Side::Left);
+        all.update(bottom, Side::Right);
+        self.term.selection = Some(all);
+    }
+
+    /// Drop the scrollback and clear the screen above the cursor's line,
+    /// which moves to the top: the prompt stays, with what is typed on
+    /// it, and the shell is told nothing. A full-screen program keeps
+    /// its screen; only the scrollback goes.
+    pub fn clear_scrollback(&mut self) {
+        use alacritty_terminal::vte::ansi::{ClearMode, Handler};
+        if !self.mode().contains(TermMode::ALT_SCREEN) {
+            let above = self.term.grid().cursor.point.line.0.max(0) as usize;
+            if above > 0 {
+                self.term.scroll_up(above);
+                self.term.move_up(above);
+            }
+        }
+        self.term.clear_screen(ClearMode::Saved);
+        self.term.scroll_display(Scroll::Bottom);
+        self.term.selection = None;
+    }
+
+    /// Lines kept above the screen.
+    pub fn scrollback_len(&self) -> usize {
+        let grid = self.term.grid();
+        grid.total_lines() - grid.screen_lines()
+    }
+
+    /// Find `query` in the scrollback and screen, after (`forward`) or
+    /// before the current find (from the cursor at first), going round
+    /// at the ends. The match is selected and scrolled into view. Case
+    /// counts only when the query has a capital. `false`: no match.
+    pub fn find(&mut self, query: &str, forward: bool) -> bool {
+        use alacritty_terminal::index::{Boundary, Direction};
+        use alacritty_terminal::term::search::RegexSearch;
+        if query.is_empty() {
+            self.term.selection = None;
+            return false;
+        }
+        let Ok(mut regex) = RegexSearch::new(&literal(query)) else {
+            return false;
+        };
+        let current = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|s| s.to_range(&self.term));
+        let grid = self.term.grid();
+        let (origin, direction, side) = match (current, forward) {
+            (Some(r), true) => (
+                r.end.add(grid, Boundary::None, 1),
+                Direction::Right,
+                Side::Left,
+            ),
+            (Some(r), false) => (
+                r.start.sub(grid, Boundary::None, 1),
+                Direction::Left,
+                Side::Right,
+            ),
+            (None, true) => (grid.cursor.point, Direction::Right, Side::Left),
+            (None, false) => (grid.cursor.point, Direction::Left, Side::Right),
+        };
+        let Some(m) = self
+            .term
+            .search_next(&mut regex, origin, direction, side, None)
+        else {
+            self.term.selection = None;
+            return false;
+        };
+        let mut found = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
+        found.update(*m.end(), Side::Right);
+        self.term.selection = Some(found);
+        self.term.scroll_to_point(*m.start());
+        true
+    }
+
+    /// Plain text of the visible screen (useful for tests and copy-all).
+    pub fn screen_text(&self) -> String {
+        let content = self.term.renderable_content();
+        let mut out = String::new();
+        let mut line = None;
+        for cell in content.display_iter {
+            if line != Some(cell.point.line) {
+                if line.is_some() {
+                    out.truncate(out.trim_end_matches(' ').len());
+                    out.push('\n');
+                }
+                line = Some(cell.point.line);
+            }
+            out.push(cell.c);
+        }
+        out.truncate(out.trim_end_matches(' ').len());
+        out
+    }
+}
+
+/// `text` as a pattern that matches it exactly.
+fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    for c in text.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// What a cell shows: its character with any combining marks after it.
+/// Nothing that does not print is drawn: a tab (kept in the cell where it
+/// starts, so copying keeps it), other control characters, and hidden
+/// text all show as a blank cell.
+pub fn cell_text(c: char, marks: &[char], hidden: bool) -> String {
+    if hidden || c.is_control() {
+        return " ".to_owned();
+    }
+    let mut s = String::with_capacity(1 + marks.len());
+    s.push(c);
+    s.extend(marks.iter().filter(|m| !m.is_control()));
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small() -> Options {
+        Options {
+            scrollback: 100,
+            ..Options::default()
+        }
+    }
+
+    #[test]
+    fn cursor_preference_applies_live() {
+        let mut t = Terminal::new(20, 3, small());
+        assert_eq!(t.term.cursor_style().shape, CursorShape::Block);
+        t.set_options(Options {
+            cursor: Cursor::Beam,
+            ..small()
+        });
+        assert_eq!(t.term.cursor_style().shape, CursorShape::Beam);
+        // A program's own request (DECSCUSR 4 = steady underline) wins.
+        t.feed(b"\x1b[4 q");
+        assert_eq!(t.term.cursor_style().shape, CursorShape::Underline);
+    }
+
+    /// Each visible row as the renderer draws it, by cell.
+    fn drawn_rows(t: &Terminal) -> Vec<Vec<String>> {
+        let content = t.term.renderable_content();
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for cell in content.display_iter {
+            let line = cell.point.line.0 as usize;
+            if rows.len() <= line {
+                rows.resize(line + 1, Vec::new());
+            }
+            let marks = cell.zerowidth().unwrap_or(&[]);
+            rows[line].push(cell_text(cell.c, marks, false));
+        }
+        rows
+    }
+
+    #[test]
+    fn a_tab_is_a_blank_cell_on_eight_column_stops_and_copies_as_a_tab() {
+        let mut t = Terminal::new(40, 3, small());
+        t.feed(b"a\tb\tc\r\nApplications\tDesktop");
+        let rows = drawn_rows(&t);
+        for row in &rows {
+            assert!(
+                row.iter().all(|s| !s.chars().any(char::is_control)),
+                "{row:?}"
+            );
+        }
+        assert_eq!(rows[0][0], "a");
+        assert_eq!(rows[0][8], "b");
+        assert_eq!(rows[0][16], "c");
+        // ls-style: a name, a tab, the next name on the next stop.
+        assert_eq!(rows[1][..12].concat(), "Applications");
+        assert_eq!(rows[1][12..16].concat(), "    ");
+        assert_eq!(rows[1][16], "D");
+        // Copying keeps the tab, as other terminals do.
+        t.select(Select::Start {
+            column: 0,
+            line: 0,
+            right_half: false,
+            kind: SelectKind::Lines,
+        });
+        assert_eq!(t.selection_text().as_deref(), Some("a\tb\tc\n"));
+    }
+
+    #[test]
+    fn combining_marks_stay_with_their_letter_and_wide_characters_take_two_cells() {
+        let mut t = Terminal::new(20, 2, small());
+        t.feed("e\u{301}x 日本".as_bytes());
+        let rows = drawn_rows(&t);
+        assert_eq!(rows[0][0], "e\u{301}");
+        assert_eq!(rows[0][1], "x");
+        assert_eq!(rows[0][3], "日");
+        assert_eq!(rows[0][5], "本");
+        assert_eq!(cell_text('\0', &[], false), " ");
+        assert_eq!(cell_text('a', &[], true), " ");
+    }
+
+    #[test]
+    fn feeds_text_and_colors() {
+        let mut t = Terminal::new(20, 3, small());
+        t.feed(b"hello \x1b[32mworld\x1b[0m\r\nline2");
+        assert_eq!(t.screen_text(), "hello world\nline2\n");
+    }
+
+    #[test]
+    fn answers_device_attributes_query() {
+        let mut t = Terminal::new(20, 3, small());
+        let out = t.feed(b"\x1b[c");
+        assert!(matches!(out.first(), Some(Output::Write(b)) if b.starts_with(b"\x1b[?")));
+    }
+
+    #[test]
+    fn selects_words_and_ranges() {
+        let mut t = Terminal::new(20, 3, small());
+        t.feed(b"hello world\r\nsecond line");
+        t.select(Select::Start {
+            column: 7,
+            line: 0,
+            right_half: false,
+            kind: SelectKind::Words,
+        });
+        assert_eq!(t.selection_text().as_deref(), Some("world"));
+        t.select(Select::Start {
+            column: 0,
+            line: 0,
+            right_half: false,
+            kind: SelectKind::Chars,
+        });
+        t.select(Select::Extend {
+            column: 5,
+            line: 1,
+            right_half: true,
+        });
+        assert_eq!(t.selection_text().as_deref(), Some("hello world\nsecond"));
+        t.select(Select::Clear);
+        assert_eq!(t.selection_text(), None);
+    }
+
+    #[test]
+    fn title_and_resize() {
+        let mut t = Terminal::new(20, 3, small());
+        assert_eq!(
+            t.feed(b"\x1b]0;deploy@api\x07"),
+            vec![Output::Title("deploy@api".into())]
+        );
+        assert!(t.resize(40, 10));
+        assert!(!t.resize(40, 10));
+        assert_eq!((t.columns(), t.lines()), (40, 10));
+    }
+
+    #[test]
+    fn clearing_keeps_the_prompt_line_and_drops_the_rest() {
+        let mut t = Terminal::new(20, 3, small());
+        t.feed(b"one\r\ntwo\r\nthree\r\nfour\r\n$ ls");
+        assert!(t.scrollback_len() > 0);
+        t.clear_scrollback();
+        assert_eq!(t.scrollback_len(), 0);
+        assert_eq!(t.screen_text().trim_end(), "$ ls");
+        // The cursor stayed after what was typed: more lands there.
+        t.feed(b" -l");
+        assert_eq!(t.screen_text().trim_end(), "$ ls -l");
+    }
+
+    #[test]
+    fn clearing_leaves_a_full_screen_program_its_screen() {
+        let mut t = Terminal::new(20, 3, small());
+        t.feed(b"a\r\nb\r\nc\r\nd\r\n");
+        t.feed(b"\x1b[?1049h\x1b[Hvim");
+        t.clear_scrollback();
+        assert_eq!(t.screen_text().trim_end(), "vim");
+        assert_eq!(t.scrollback_len(), 0);
+    }
+
+    #[test]
+    fn select_all_takes_scrollback_and_screen() {
+        let mut t = Terminal::new(20, 2, small());
+        t.feed(b"first\r\nsecond\r\nthird");
+        t.select_all();
+        let all = t.selection_text().unwrap_or_default();
+        assert!(
+            all.starts_with("first") && all.trim_end().ends_with("third"),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn find_goes_on_round_and_back_ignoring_case() {
+        let mut t = Terminal::new(30, 3, small());
+        t.feed(b"error one\r\nok\r\nError two\r\nok\r\n$ ");
+        assert!(t.find("error", false));
+        assert_eq!(t.selection_text().as_deref(), Some("Error"));
+        assert!(t.find("error", false));
+        assert_eq!(t.selection_text().as_deref(), Some("error"));
+        // Round past the top to the last one again.
+        assert!(t.find("error", false));
+        assert_eq!(t.selection_text().as_deref(), Some("Error"));
+        // A capital makes case count.
+        t.select(Select::Clear);
+        assert!(t.find("Error", false));
+        assert!(t.find("Error", true));
+        assert_eq!(t.selection_text().as_deref(), Some("Error"));
+        assert!(!t.find("missing", true));
+        assert_eq!(t.selection_text(), None);
+        // Symbols are matched as typed.
+        assert!(!t.find("e.r", true));
+    }
+
+    #[test]
+    fn pasting_turns_line_ends_into_returns_and_brackets_when_asked() {
+        let mut t = Terminal::new(20, 3, small());
+        assert_eq!(t.paste_bytes("a\nb"), b"a\rb".to_vec());
+        t.feed(b"\x1b[?2004h");
+        assert_eq!(
+            t.paste_bytes("x\x1b[201~y"),
+            b"\x1b[200~xy\x1b[201~".to_vec()
+        );
+    }
+}

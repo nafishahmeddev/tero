@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest something Tero should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: The task you are trying to get done, in your own words. Describe the need, not a copy of another app's screen.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How you do it today
+      description: The workaround you use now, if any.
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How it could work in Tero. Sketches are welcome.

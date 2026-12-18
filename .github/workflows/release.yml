@@ -1,0 +1,190 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build every package and publish them as a
+# GitHub Release. Run it by hand (workflow_dispatch) to build the packages
+# as workflow artifacts without publishing. See docs/releasing.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libdbus-1-dev libxkbcommon-dev libwayland-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Version
+        id: v
+        run: echo "version=$(cargo pkgid -p tero | sed 's/.*[#@]//')" >> "$GITHUB_OUTPUT"
+      - run: cargo install cargo-deb --locked
+      - run: cargo build --release --locked -p tero
+      - run: cargo deb -p tero --no-build
+      - name: Tarball
+        run: |
+          name="tero-${{ steps.v.outputs.version }}-linux-x86_64"
+          mkdir -p "out/$name"
+          cp target/release/tero LICENSE README.md packaging/linux/dev.tero.Tero.desktop "out/$name/"
+          cp -r packaging/linux/icons "out/$name/"
+          tar -C out -czf "out/$name.tar.gz" "$name"
+          cp target/debian/*.deb out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            out/*.tar.gz
+            out/*.deb
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    env:
+      # Optional. Without these secrets the app is signed ad hoc and not
+      # notarised; the steps that need them are skipped.
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Version
+        id: v
+        run: echo "version=$(cargo pkgid -p tero | sed 's/.*[#@]//')" >> "$GITHUB_OUTPUT"
+      - name: Import signing certificate
+        if: env.MACOS_CERT_P12 != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          echo "TERO_SIGN_IDENTITY=$MACOS_SIGN_IDENTITY" >> "$GITHUB_ENV"
+          echo "TERO_SIGN_HARDENED=1" >> "$GITHUB_ENV"
+      - name: Build Tero.app
+        env:
+          TERO_BUNDLE_NAME: Tero-${{ steps.v.outputs.version }}-macos-${{ matrix.arch }}
+        run: scripts/bundle-macos.sh ${{ matrix.target }}
+      - name: Disk image
+        run: |
+          name="Tero-${{ steps.v.outputs.version }}-macos-${{ matrix.arch }}"
+          stage="$RUNNER_TEMP/dmg"
+          mkdir -p "$stage"
+          cp -R target/bundle/Tero.app "$stage/"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname Tero -srcfolder "$stage" -ov -format UDZO "target/bundle/$name.dmg"
+          if [ -n "${TERO_SIGN_IDENTITY:-}" ]; then
+            codesign --force --timestamp --sign "$TERO_SIGN_IDENTITY" "target/bundle/$name.dmg"
+          fi
+      - name: Notarise
+        if: env.MACOS_CERT_P12 != '' && env.APPLE_ID != ''
+        run: |
+          name="Tero-${{ steps.v.outputs.version }}-macos-${{ matrix.arch }}"
+          xcrun notarytool submit "target/bundle/$name.dmg" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "target/bundle/$name.dmg"
+          xcrun stapler staple target/bundle/Tero.app
+          rm "target/bundle/$name.zip"
+          (cd target/bundle && ditto -c -k --keepParent Tero.app "$name.zip")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            target/bundle/*.zip
+            target/bundle/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(cargo pkgid -p tero | sed 's/.*[#@]//')" >> "$GITHUB_OUTPUT"
+      - run: cargo build --release --locked -p tero
+      - name: Zip
+        shell: pwsh
+        run: |
+          $name = "tero-${{ steps.v.outputs.version }}-windows-x86_64"
+          New-Item -ItemType Directory -Path "out/$name" | Out-Null
+          Copy-Item target/release/tero.exe, LICENSE, README.md "out/$name/"
+          Compress-Archive -Path "out/$name" -DestinationPath "out/$name.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true

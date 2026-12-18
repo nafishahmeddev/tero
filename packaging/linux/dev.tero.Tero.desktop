@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tero
+GenericName=SSH Client
+Comment=Lightweight SSH client with SFTP, tunnels and split terminals
+Exec=tero
+Icon=dev.tero.Tero
+Terminal=false
+Categories=Network;RemoteAccess;System;TerminalEmulator;
+Keywords=ssh;sftp;terminal;tunnel;remote;
+StartupWMClass=dev.tero.Tero

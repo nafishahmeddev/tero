@@ -1,0 +1,59 @@
+[package]
+name = "tero"
+description = "Tero: a lightweight native SSH client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "tero"
+path = "src/main.rs"
+
+[dependencies]
+tero-core = { path = "../tero-core" }
+tero-ui = { path = "../tero-ui" }
+tero-term = { path = "../tero-term" }
+iced = { workspace = true }
+tokio = { version = "1", features = ["sync", "time", "macros", "fs"] }
+uuid = { version = "1", features = ["v4"] }
+anyhow = "1"
+async-trait = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "std"] }
+png = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The same AppKit bindings winit uses: a 52 pt title bar (see platform/macos.rs).
+objc2-app-kit = { version = "0.2", features = ["NSView", "NSWindow", "NSResponder", "NSToolbar", "NSAccessibility", "NSWorkspace"] }
+objc2-foundation = { version = "0.2", features = ["NSString", "NSUserDefaults"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+# `cargo deb -p tero` builds a Debian package with the desktop entry and icons.
+[package.metadata.deb]
+name = "tero"
+maintainer = "Nafish Ahmed <52577156+nafishahmeddev@users.noreply.github.com>"
+copyright = "2026, Nafish Ahmed"
+license-file = ["../../LICENSE", "0"]
+section = "net"
+priority = "optional"
+extended-description = "A lightweight native SSH client: hosts and groups, jump hosts, local/remote/SOCKS tunnels, SFTP, snippets and split terminals."
+depends = "$auto"
+assets = [
+    ["target/release/tero", "usr/bin/", "755"],
+    ["../../packaging/linux/dev.tero.Tero.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/linux/icons/hicolor/16x16/apps/dev.tero.Tero.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/24x24/apps/dev.tero.Tero.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/32x32/apps/dev.tero.Tero.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/48x48/apps/dev.tero.Tero.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/64x64/apps/dev.tero.Tero.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/128x128/apps/dev.tero.Tero.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/256x256/apps/dev.tero.Tero.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/512x512/apps/dev.tero.Tero.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["../../packaging/linux/icons/hicolor/scalable/apps/dev.tero.Tero.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+]

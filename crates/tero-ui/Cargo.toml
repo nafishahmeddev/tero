@@ -1,0 +1,21 @@
+[package]
+name = "tero-ui"
+description = "Tero design system: tokens, theme and components for iced"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Local days and times (`format::day`, `format::clock`). Already linked through
+# russh-sftp; `tz-system` reads the OS time zone (no bundled database).
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system"] }
+iced = { workspace = true, features = ["advanced", "canvas"] }
+# Lists the monospace families installed on this computer for the font
+# picker. Same version iced's text stack already builds, so it adds no code.
+fontdb = "0.23"
+# Reads the metric tables of installed fonts (`fonts::measurable`). Same
+# version fontdb builds.
+ttf-parser = "0.25"

@@ -1,0 +1,132 @@
+//! App preferences and the list of safes, stored as JSON in Tero's folder
+//! (`settings.json`).
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub use crate::appearance::{CursorStyle, TerminalLook};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// Follow the operating system's light or dark setting.
+    #[default]
+    System,
+    Night,
+    Day,
+}
+
+impl Appearance {
+    /// Whether the interface is dark, given the system's own setting.
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Appearance::System => system_dark,
+            Appearance::Night => true,
+            Appearance::Day => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalSettings {
+    /// The look every terminal gets unless its host overrides it.
+    #[serde(flatten)]
+    pub look: TerminalLook,
+    /// Lines of history kept per session.
+    pub scrollback: usize,
+    /// Copy a mouse selection to the clipboard as soon as it is made.
+    pub copy_on_select: bool,
+}
+
+impl TerminalSettings {
+    pub const SCROLLBACK: [usize; 4] = [1_000, 10_000, 50_000, 100_000];
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            look: TerminalLook::default(),
+            scrollback: 10_000,
+            copy_on_select: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub appearance: Appearance,
+    pub terminal: TerminalSettings,
+    /// Every safe this computer knows, and the one open last.
+    pub shelf: crate::safe::shelf::Shelf,
+}
+
+impl Settings {
+    pub fn default_path() -> Result<PathBuf> {
+        Ok(crate::home::Home::current()?.settings())
+    }
+
+    /// Missing file means defaults; unknown or missing fields fall back too.
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("parsing {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        crate::safe::write_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_files_keep_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"terminal":{"font_size":15}}"#).unwrap();
+        assert_eq!(s.terminal.look.font_size, 15);
+        assert_eq!(s.terminal.look.scheme, crate::appearance::MATCH_APP);
+        assert_eq!(s.terminal.scrollback, 10_000);
+        assert_eq!(s.appearance, Appearance::System);
+    }
+
+    #[test]
+    fn appearance_follows_the_system_only_when_asked() {
+        assert!(Appearance::System.is_dark(true));
+        assert!(!Appearance::System.is_dark(false));
+        assert!(Appearance::Night.is_dark(false));
+        assert!(!Appearance::Day.is_dark(true));
+        let old: Settings = serde_json::from_str(r#"{"appearance":"day"}"#).unwrap();
+        assert_eq!(old.appearance, Appearance::Day);
+    }
+
+    #[test]
+    fn roundtrip() {
+        let dir = std::env::temp_dir().join(format!("tero-settings-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("settings.json");
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        let s = Settings {
+            appearance: Appearance::Day,
+            terminal: TerminalSettings {
+                look: TerminalLook {
+                    cursor: CursorStyle::Beam,
+                    scheme: "nord".into(),
+                    ..TerminalLook::default()
+                },
+                ..TerminalSettings::default()
+            },
+            shelf: crate::safe::shelf::Shelf {
+                current: Some(uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
