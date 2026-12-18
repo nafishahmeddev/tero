@@ -3,8 +3,9 @@
 //! states. `--onboarding-sheet` draws the same states as whole windows.
 use crate::Message;
 use iced::widget::{column, container, row, space};
+use tero_ui::components::firstrun::Step;
 use tero_ui::components::onboarding::{
-    BringHosts, CreateSafe, Found, LookAndFeel, Meter, Ready, Welcome,
+    BringHosts, CreateSafe, Found, LookAndFeel, Meter, Ready, STEPS, Welcome,
 };
 use tero_ui::components::{
     TextField, ThemeSwatch, choice_row, notice, segment_meter, segmented, step_track, stepper,
@@ -12,8 +13,6 @@ use tero_ui::components::{
 };
 use tero_ui::theme::{TerminalStyle, schemes};
 use tero_ui::{Element, Glyph, Icon, Theme, Tone, fonts, tokens};
-
-const STEPS: [&str; 3] = ["Safe", "Hosts", "Look"];
 
 /// Every meter level, as the app words it.
 pub const METERS: [(usize, Tone, &str); 6] = [
@@ -37,7 +36,7 @@ struct SafeState {
     error: Option<&'static str>,
 }
 
-fn safe_step(s: SafeState) -> Element<'static, Message> {
+fn safe_step(s: SafeState) -> Step<'static, Message> {
     let mismatch = !s.again.is_empty() && s.again != s.password;
     let ready = s.meter.0 >= 2 && !s.again.is_empty() && !mismatch && s.understood;
     CreateSafe {
@@ -83,7 +82,7 @@ fn found(
     }
 }
 
-fn hosts_step(empty: bool) -> Element<'static, Message> {
+fn hosts_step(empty: bool) -> Step<'static, Message> {
     let (hosts, keys) = if empty {
         (Vec::new(), Vec::new())
     } else {
@@ -127,7 +126,7 @@ enum Look {
     Dark,
 }
 
-fn look_step(theme: &Theme) -> Element<'static, Message> {
+fn look_step(theme: &Theme) -> Step<'static, Message> {
     let family = fonts::BUNDLED_MONO[0];
     let sample = |colors| TerminalStyle {
         size: tokens::text::SWATCH_SAMPLE,
@@ -163,7 +162,7 @@ fn look_step(theme: &Theme) -> Element<'static, Message> {
     .into()
 }
 
-fn ready_step() -> Element<'static, Message> {
+fn ready_step() -> Step<'static, Message> {
     Ready {
         shortcuts: vec![
             (vec!["⌘", "T"], "New tab"),
@@ -177,7 +176,7 @@ fn ready_step() -> Element<'static, Message> {
 }
 
 /// Every step in each state worth seeing, named for the sheet.
-pub fn steps(theme: &Theme) -> Vec<(&'static str, Element<'static, Message>)> {
+pub fn steps(theme: &Theme) -> Vec<(&'static str, Step<'static, Message>)> {
     let base = SafeState {
         password: "",
         again: "",
@@ -253,7 +252,7 @@ fn section<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Element
 pub fn page(theme: &Theme) -> Element<'static, Message> {
     let tracks = column((0..3).map(|i| {
         container(step_track(&STEPS, i))
-            .width(tokens::layout::SETUP_WIDTH)
+            .width(tokens::layout::MODAL_WIDTH)
             .into()
     }))
     .spacing(tokens::space::LG);
@@ -277,7 +276,7 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
             .on_input(|_| Message::Noop),
     ]
     .spacing(tokens::space::XL)
-    .width(tokens::layout::SETUP_WIDTH * 1.5);
+    .width(tokens::layout::MODAL_WIDE_WIDTH);
     let notes = column![
         notice(
             Tone::Warning,
@@ -293,7 +292,7 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
         ),
     ]
     .spacing(tokens::space::MD)
-    .width(tokens::layout::SETUP_WIDTH);
+    .width(tokens::layout::MODAL_WIDTH);
     let choices = container(column![
         choice_row(true, Icon::Host, "web-1", "deploy@10.0.1.21:22", |_| {
             Message::Noop
@@ -306,10 +305,20 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
             |_| { Message::Noop }
         ),
     ])
-    .width(tokens::layout::SETUP_WIDTH);
+    .width(tokens::layout::MODAL_WIDTH);
     let mut cards = column![].spacing(tokens::space::XL);
-    for (name, card) in steps(theme) {
-        cards = cards.push(column![typography::caption(name), card].spacing(tokens::space::SM));
+    for (name, step) in steps(theme) {
+        cards = cards.push(
+            column![
+                typography::caption(name),
+                tero_ui::components::firstrun::scene::scene(
+                    step.scene,
+                    tokens::firstrun::SCENE_W,
+                    tokens::firstrun::SCENE_H,
+                ),
+            ]
+            .spacing(tokens::space::SM),
+        );
     }
     column![
         section("Step track", tracks),
@@ -317,7 +326,7 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
         section("Password field", fields),
         section("Notice", notes),
         section("Choice rows", choices),
-        section("Every step", cards),
+        section("Every scene", cards),
         space::vertical().height(tokens::space::XL),
     ]
     .spacing(tokens::space::XXL)

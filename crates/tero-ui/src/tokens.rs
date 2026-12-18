@@ -57,11 +57,41 @@ pub mod alpha {
     /// A focused split pane's frame: the accent, softened so it marks
     /// focus without competing with the terminal's own colours.
     pub const FOCUS_FRAME: f32 = 0.6;
+    /// Quiet terminal output in a first-run scene (an answer under a
+    /// command).
+    pub const SCENE_QUIET: f32 = 0.6;
+}
+
+/// First run (`components::firstrun`): its column, its picture and the
+/// room between its parts, on the 4 px grid.
+pub mod firstrun {
+    /// The step's column: a modal's measure, so fields and text read as
+    /// one block.
+    pub const COLUMN: f32 = super::layout::MODAL_WIDTH;
+    /// A scene's design box (`firstrun::scene`): the size it is drawn at
+    /// where it is shown on its own (the gallery).
+    pub const SCENE_W: f32 = 400.0;
+    pub const SCENE_H: f32 = 240.0;
+    /// Around the picture in its half of the window.
+    pub const PANE_PADDING: f32 = super::space::XXXL;
+    /// Least room around the step.
+    pub const MARGIN: f32 = super::space::XL;
+    /// Between a step's parts: progress, title, form, buttons.
+    pub const SECTION: f32 = super::space::XL;
+    /// Between a title and its line.
+    pub const TITLE_GAP: f32 = super::space::SM;
+    /// A step's progress pill.
+    pub const PILL_W: f32 = 24.0;
+    pub const PILL_H: f32 = 4.0;
+    /// A scene's outlines: one hairline.
+    pub const HAIRLINE: f32 = 1.0;
 }
 
 /// Type scale (logical pixels): macOS's 13 pt body, stepping by about
 /// 1.15 each way (11, 12, 13, 15, 17, 20, 26).
 pub mod text {
+    /// The welcome's title: one step above display.
+    pub const HERO: f32 = 30.0;
     pub const DISPLAY: f32 = 26.0;
     pub const TITLE: f32 = 20.0;
     pub const HEADING: f32 = 15.0;

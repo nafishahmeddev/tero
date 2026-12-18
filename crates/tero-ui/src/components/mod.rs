@@ -20,6 +20,7 @@ mod dot;
 mod empty_state;
 mod file_list;
 mod find_bar;
+pub mod firstrun;
 pub mod onboarding;
 pub use find_bar::FindBar;
 mod form;
@@ -105,10 +106,7 @@ pub use route::{Hop, Stop, route};
 pub use segmented::{PaneChoice, icon_toggle, pane_switcher, segmented};
 pub use select::select;
 pub use settings::{compact_setting_row, setting_row, settings_group, stepper, switch};
-pub use setup::{
-    Lead, SetupCard, choice_row, feature_line, notice, segment_meter, setup_card, setup_screen,
-    shortcut_line, step_track,
-};
+pub use setup::{choice_row, feature_line, notice, segment_meter, shortcut_line, step_track};
 pub use side_pane::{SidePane, form_section, inline_field};
 pub use side_panel::{
     PanelTab, icon_tabs, panel_disclosure, panel_section, panel_title, side_panel,

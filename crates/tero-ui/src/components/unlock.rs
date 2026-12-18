@@ -1,12 +1,13 @@
-//! A locked safe, in place of its pages: what it is, and its password.
-use super::{Button, TextField, check, empty_state};
+//! A locked safe, in place of its pages: its name and password at the
+//! left, the safe itself at the right, laid out as first run is.
+use super::firstrun::{self, Scene};
+use super::{Button, TextField, check};
 use crate::{Element, Icon, tokens};
 use iced::widget::column;
-use iced::{Length, alignment};
 
 /// What the unlock form shows and sends.
 pub struct Unlock<'a, M> {
-    /// "Work is locked".
+    /// The safe's name: the title, and the name on its picture.
     pub title: &'a str,
     pub password: &'a str,
     pub remember: bool,
@@ -40,18 +41,25 @@ impl<'a, M: Clone + 'a> From<Unlock<'a, M>> for Element<'a, M> {
                 .on_press_maybe(ready.then_some(u.on_submit))
         };
         let form = column![
-            field,
-            check("Remember on this computer", u.remember, u.on_remember),
-            button.fill(),
+            firstrun::head(
+                u.title,
+                "Its password opens it. Remembered, this computer opens it by itself next time.",
+                false,
+            ),
+            column![
+                field,
+                check("Remember on this computer", u.remember, u.on_remember),
+            ]
+            .spacing(tokens::form::FIELD_GAP),
+            button,
         ]
-        .spacing(tokens::form::FIELD_GAP)
-        .width(Length::Fixed(tokens::layout::NOTE_WIDTH))
-        .align_x(alignment::Horizontal::Left);
-        empty_state(
-            Icon::Safe,
-            u.title,
-            "Its password opens it. Remembered, this computer opens it by itself next time.",
-            Some(form.into()),
+        .spacing(tokens::firstrun::SECTION);
+        firstrun::split(
+            form,
+            Scene::Safe {
+                name: u.title.to_string(),
+            },
+            tokens::firstrun::MARGIN,
         )
     }
 }

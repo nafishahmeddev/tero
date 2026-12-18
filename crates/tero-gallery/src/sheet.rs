@@ -45,7 +45,7 @@ pub fn run(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
 /// its states as a whole window, at the start size and the smallest the
 /// window allows, Night and Day.
 pub fn onboarding(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
-    use tero_ui::components::setup_screen;
+    use tero_ui::components::firstrun;
     std::fs::create_dir_all(dir)?;
     let mut canvas = Canvas::new().ok_or("no software renderer")?;
     let sizes = [
@@ -59,17 +59,17 @@ pub fn onboarding(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Erro
         let theme = Theme::new(dark);
         for size in sizes {
             for (step, card) in crate::pages::onboarding::steps(&theme) {
-                let screen = setup_screen(iced::widget::space(), card);
-                let (frame, report) = canvas.draw(screen, size, scale, &theme);
+                let screen = firstrun::screen(iced::widget::space(), card);
+                let (shot, report) = canvas.draw(screen, size, scale, &theme);
                 if !report.spills.is_empty() {
                     eprintln!("{step} {name} {}: spills {:?}", size.width, report.spills);
                 }
                 let path = dir.join(format!("{step}-{name}-{}.png", size.width));
                 let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
-                let mut enc = png::Encoder::new(file, frame.size.width, frame.size.height);
+                let mut enc = png::Encoder::new(file, shot.size.width, shot.size.height);
                 enc.set_color(png::ColorType::Rgba);
                 enc.set_depth(png::BitDepth::Eight);
-                enc.write_header()?.write_image_data(&frame.rgba)?;
+                enc.write_header()?.write_image_data(&shot.rgba)?;
             }
         }
     }

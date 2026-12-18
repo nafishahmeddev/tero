@@ -1,11 +1,10 @@
-//! The first-run steps, each a [`SetupCard`]: Welcome, Create your safe,
+//! The first-run steps, each a [`Step`]: Welcome, Create your safe,
 //! Bring your hosts, Make it yours, Ready. What they say and the rules
 //! behind them: docs/research/onboarding.md. The app owns the state and
 //! the rules (when a button is enabled, the strength of a password); these
 //! only draw what they are given.
-use super::setup::{
-    Lead, choice_row, feature_line, notice, segment_meter, setup_card, shortcut_line,
-};
+use super::firstrun::{Action, Scene, Stage, Step};
+use super::setup::{choice_row, notice, segment_meter};
 use super::typography;
 use super::{Button, Size, TextField, check_maybe, list_card, scroll};
 use crate::style::button::Class as Btn;
@@ -14,7 +13,7 @@ use crate::{Element, Glyph, Icon, Tone, tokens};
 use iced::alignment;
 use iced::widget::{column, container, row, space};
 
-/// The numbered steps, in the step track.
+/// The numbered steps.
 pub const STEPS: [&str; 3] = ["Safe", "Hosts", "Look"];
 
 /// Step 0: what Tero is, and the way in.
@@ -22,32 +21,28 @@ pub struct Welcome<M> {
     pub on_start: M,
 }
 
-impl<'a, M: Clone + 'a> From<Welcome<M>> for Element<'a, M> {
+impl<'a, M: Clone + 'a> From<Welcome<M>> for Step<'a, M> {
     fn from(w: Welcome<M>) -> Self {
-        setup_card(
-            "Welcome to Tero",
-            "Your servers, keys and snippets in one place, encrypted on this Mac.",
-        )
-        .lead(Lead::Logo)
-        .body(
-            column![
-                feature_line(Icon::Host, "Connect over SSH, split panes, work in tabs."),
-                feature_line(
+        Step {
+            scene: Scene::Welcome,
+            steps: &STEPS,
+            stage: Stage::Welcome,
+            title: "Welcome to Tero",
+            line: "Your servers, keys and snippets in one place, encrypted on this Mac.",
+            features: vec![
+                (Icon::Host, "Connect over SSH, split panes, work in tabs."),
+                (
                     Icon::Safe,
-                    "Everything is kept in a safe: an encrypted file you own."
+                    "Everything is kept in a safe: an encrypted file you own.",
                 ),
-                feature_line(Icon::Files, "Move files with SFTP and forward ports."),
-            ]
-            .spacing(tokens::space::MD),
-        )
-        .actions(vec![
-            Button::primary("Get started")
-                .size(Size::Lg)
-                .fill()
-                .on_press(w.on_start)
-                .into(),
-        ])
-        .into()
+                (Icon::Files, "Move files with SFTP and forward ports."),
+            ],
+            shortcuts: Vec::new(),
+            body: None,
+            back: None,
+            other: None,
+            main: Action::new("Get started", Some(w.on_start)),
+        }
     }
 }
 
@@ -95,7 +90,7 @@ pub const NAME_FIELD: &str = "setup.name";
 pub const PASSWORD_FIELD: &str = "setup.password";
 pub const AGAIN_FIELD: &str = "setup.again";
 
-impl<'a, M: Clone + 'a> From<CreateSafe<'a, M>> for Element<'a, M> {
+impl<'a, M: Clone + 'a> From<CreateSafe<'a, M>> for Step<'a, M> {
     fn from(s: CreateSafe<'a, M>) -> Self {
         let live = !s.busy;
         let caps = s.caps_lock.then_some("Caps Lock is on");
@@ -161,20 +156,28 @@ impl<'a, M: Clone + 'a> From<CreateSafe<'a, M>> for Element<'a, M> {
         if let Some(e) = s.error {
             body = body.push(notice(Tone::Danger, Icon::Error, e, None));
         }
-        let create = if s.busy {
-            Button::primary("Creating…").icon(Icon::Spinner)
+        let name = if s.name.trim().is_empty() {
+            "Personal".to_string()
         } else {
-            Button::primary("Create safe").on_press_maybe(s.on_create)
+            s.name.trim().to_string()
         };
-        setup_card(
-            "Create your safe",
-            "A safe is an encrypted file that holds your hosts, keys and snippets.",
-        )
-        .track(&STEPS, 0)
-        .body(body)
-        .back(live.then_some(s.on_back))
-        .actions(vec![create.into()])
-        .into()
+        Step {
+            scene: Scene::Safe { name },
+            steps: &STEPS,
+            stage: Stage::At(0),
+            title: "Create your safe",
+            line: "A safe is an encrypted file that holds your hosts, keys and snippets.",
+            features: Vec::new(),
+            shortcuts: Vec::new(),
+            body: Some(body.into()),
+            back: live.then_some(s.on_back),
+            other: None,
+            main: if s.busy {
+                Action::new("Creating…", None).busy(true)
+            } else {
+                Action::new("Create safe", s.on_create)
+            },
+        }
     }
 }
 
@@ -237,9 +240,14 @@ fn found_list<'a, M: Clone + 'a>(
     .into()
 }
 
-impl<'a, M: Clone + 'a> From<BringHosts<'a, M>> for Element<'a, M> {
+impl<'a, M: Clone + 'a> From<BringHosts<'a, M>> for Step<'a, M> {
     fn from(b: BringHosts<'a, M>) -> Self {
         let nothing = b.hosts.is_empty() && b.keys.is_empty();
+        let found = b
+            .hosts
+            .iter()
+            .map(|f| (f.title.to_string(), f.detail.clone(), f.checked))
+            .collect();
         let mut body = column![].spacing(tokens::form::SECTION_GAP);
         if !b.hosts.is_empty() {
             body = body.push(found_list("Hosts", b.hosts, b.on_host, b.on_all_hosts));
@@ -247,26 +255,27 @@ impl<'a, M: Clone + 'a> From<BringHosts<'a, M>> for Element<'a, M> {
         if !b.keys.is_empty() {
             body = body.push(found_list("Keys", b.keys, b.on_key, b.on_all_keys));
         }
-        let card = setup_card(
-            "Bring your hosts",
-            if nothing {
+        Step {
+            scene: Scene::Hosts { found },
+            steps: &STEPS,
+            stage: Stage::At(1),
+            title: "Bring your hosts",
+            line: if nothing {
                 "Nothing to bring in from ~/.ssh yet. Add hosts any time from Hosts › New host."
             } else {
                 "Found on this Mac. Pick what to add: the files themselves stay as they are."
             },
-        )
-        .track(&STEPS, 1);
-        if nothing {
-            return card
-                .actions(vec![Button::primary("Continue").on_press(b.on_skip).into()])
-                .into();
+            features: Vec::new(),
+            shortcuts: Vec::new(),
+            body: (!nothing).then(|| body.into()),
+            back: None,
+            other: (!nothing).then(|| Action::new("Skip", Some(b.on_skip.clone()))),
+            main: if nothing {
+                Action::new("Continue", Some(b.on_skip))
+            } else {
+                Action::new(b.add_label, b.on_add)
+            },
         }
-        card.body(body)
-            .actions(vec![
-                Button::secondary("Skip").on_press(b.on_skip).into(),
-                Button::primary(b.add_label).on_press_maybe(b.on_add).into(),
-            ])
-            .into()
     }
 }
 
@@ -282,7 +291,7 @@ pub struct LookAndFeel<'a, M> {
     pub on_continue: M,
 }
 
-impl<'a, M: Clone + 'a> From<LookAndFeel<'a, M>> for Element<'a, M> {
+impl<'a, M: Clone + 'a> From<LookAndFeel<'a, M>> for Step<'a, M> {
     fn from(l: LookAndFeel<'a, M>) -> Self {
         let body = column![
             super::field_row("Theme", l.theme),
@@ -295,13 +304,19 @@ impl<'a, M: Clone + 'a> From<LookAndFeel<'a, M>> for Element<'a, M> {
             super::field_row("Text size", l.size),
         ]
         .spacing(tokens::form::FIELD_GAP);
-        setup_card("Make it yours", "Change any of this later in Settings.")
-            .track(&STEPS, 2)
-            .body(body)
-            .actions(vec![
-                Button::primary("Continue").on_press(l.on_continue).into(),
-            ])
-            .into()
+        Step {
+            scene: Scene::Look,
+            steps: &STEPS,
+            stage: Stage::At(2),
+            title: "Make it yours",
+            line: "Change any of this later in Settings.",
+            features: Vec::new(),
+            shortcuts: Vec::new(),
+            body: Some(body.into()),
+            back: None,
+            other: None,
+            main: Action::new("Continue", Some(l.on_continue)),
+        }
     }
 }
 
@@ -312,24 +327,20 @@ pub struct Ready<'a, M> {
     pub on_open: M,
 }
 
-impl<'a, M: Clone + 'a> From<Ready<'a, M>> for Element<'a, M> {
+impl<'a, M: Clone + 'a> From<Ready<'a, M>> for Step<'a, M> {
     fn from(r: Ready<'a, M>) -> Self {
-        let keys = column(
-            r.shortcuts
-                .into_iter()
-                .map(|(keys, what)| shortcut_line(&keys, what)),
-        )
-        .spacing(tokens::space::MD);
-        setup_card("Tero is ready", "A few keys to get around.")
-            .lead(Lead::Tile(Icon::Success, Tone::Success))
-            .body(list_card(container(keys).padding(tokens::space::MD)))
-            .actions(vec![
-                Button::primary("Open Tero")
-                    .size(Size::Lg)
-                    .fill()
-                    .on_press(r.on_open)
-                    .into(),
-            ])
-            .into()
+        Step {
+            scene: Scene::Ready,
+            steps: &STEPS,
+            stage: Stage::Done,
+            title: "Tero is ready",
+            line: "A few keys to get around.",
+            features: Vec::new(),
+            shortcuts: r.shortcuts,
+            body: None,
+            back: None,
+            other: None,
+            main: Action::new("Open Tero", Some(r.on_open)),
+        }
     }
 }

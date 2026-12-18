@@ -29,12 +29,13 @@ impl<M> canvas::Program<M, Theme> for Mark {
         let k = side / GRID;
         let p = |x: f32, y: f32| Point::new(x * k, y * k);
         let c = theme.colors;
+        let tone = c.accent;
 
         // Tile.
         let tile = Path::new(|b| {
             b.rounded_rectangle(Point::ORIGIN, Size::new(side, side), (8.0 * k).into())
         });
-        frame.fill(&tile, c.accent.solid);
+        frame.fill(&tile, tone.solid);
         let edge = Path::new(|b| {
             b.rounded_rectangle(
                 Point::new(0.5, 0.5),
@@ -51,7 +52,7 @@ impl<M> canvas::Program<M, Theme> for Mark {
 
         // Two session cards: the one behind is a translucent echo, the one
         // in front carries the prompt (chevron + cursor) in the tile colour.
-        let ink = c.accent.on_solid;
+        let ink = tone.on_solid;
         let card = |x: f32, y: f32, w: f32, h: f32, r: f32| {
             Path::new(|b| b.rounded_rectangle(p(x, y), Size::new(w * k, h * k), (r * k).into()))
         };
@@ -59,7 +60,7 @@ impl<M> canvas::Program<M, Theme> for Mark {
         frame.fill(&card(6.0, 11.0, 16.0, 15.0, 3.5), ink);
 
         let stroke = Stroke::default()
-            .with_color(c.accent.solid)
+            .with_color(tone.solid)
             .with_width(2.4 * k)
             .with_line_cap(LineCap::Round)
             .with_line_join(LineJoin::Round);

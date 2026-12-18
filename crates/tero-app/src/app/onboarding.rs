@@ -12,10 +12,11 @@ use iced::Task;
 use iced::widget::{mouse_area, space};
 use tero_core::appearance::TerminalLook;
 use tero_core::settings::Appearance;
+use tero_ui::components::firstrun;
 use tero_ui::components::onboarding::{
     BringHosts, CreateSafe, Found as FoundRow, LookAndFeel, Meter, PASSWORD_FIELD, Ready, Welcome,
 };
-use tero_ui::components::{ThemeSwatch, segmented, setup_screen, stepper, swatch_grid};
+use tero_ui::components::{ThemeSwatch, segmented, stepper, swatch_grid};
 use tero_ui::theme::{TerminalStyle, schemes};
 use tero_ui::{Element, Icon, tokens};
 
@@ -173,7 +174,7 @@ impl App {
         let band = mouse_area(space().width(iced::Length::Fill).height(iced::Length::Fill))
             .on_press(Message::DragWindow)
             .on_double_click(Message::ZoomWindow);
-        let card: Element<'a, Message> = match flow.step {
+        let card: firstrun::Step<'a, Message> = match flow.step {
             Step::Welcome => Welcome {
                 on_start: on(onboarding::Message::Start),
             }
@@ -194,10 +195,10 @@ impl App {
             }
             .into(),
         };
-        setup_screen(band, card)
+        firstrun::screen(band, card)
     }
 
-    fn safe_card<'a>(&'a self, flow: &'a Flow) -> Element<'a, Message> {
+    fn safe_card<'a>(&'a self, flow: &'a Flow) -> firstrun::Step<'a, Message> {
         let on = Message::Onboarding;
         let (lit, tone, words) = flow.meter();
         CreateSafe {
@@ -225,7 +226,7 @@ impl App {
         .into()
     }
 
-    fn hosts_card<'a>(&'a self, flow: &'a Flow) -> Element<'a, Message> {
+    fn hosts_card<'a>(&'a self, flow: &'a Flow) -> firstrun::Step<'a, Message> {
         let on = Message::Onboarding;
         // Read as the step opens; until then, nothing found.
         const NOTHING: &Found = &Found {
@@ -265,7 +266,7 @@ impl App {
         .into()
     }
 
-    fn look_card(&self) -> Element<'_, Message> {
+    fn look_card(&self) -> firstrun::Step<'_, Message> {
         let set = Message::Settings;
         let look = &self.settings.terminal.look;
         let font = crate::look::style(look, &self.theme);
