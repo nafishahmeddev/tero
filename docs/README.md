@@ -16,6 +16,9 @@
 | [research/ssh-auth.md](research/ssh-auth.md) | SSH sign-in methods, and what Tero supports. |
 | [research/terminal-shortcuts.md](research/terminal-shortcuts.md) | Which keys the app handles and which go to the shell, on each platform. |
 | [research/onboarding.md](research/onboarding.md) | The first-run flow and its password rules. |
+| [research/ai-features.md](research/ai-features.md) | AI in Tero: what the field does, the risks, and a ranked proposal. |
+| [design/ai-v0.2.md](design/ai-v0.2.md) | The plan for AI in v0.2: parts, words, accuracy and speed budgets. |
+| [design/onboarding.md](design/onboarding.md) | How first run looks: the Preview layout and why. |
 | [research/brand-colors.md](research/brand-colors.md) | How the brand colour was chosen. |
 | [research/ui-debt-audit.md](research/ui-debt-audit.md) | The audit of every form and overlay against the design system. |
 
