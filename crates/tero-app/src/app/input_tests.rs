@@ -1785,16 +1785,42 @@ fn once_something_is_typed_the_keys_are_the_shells() {
 }
 
 #[test]
-fn a_follow_up_carries_the_answer_and_what_ran_since() {
+fn a_follow_up_carries_all_that_happened_in_the_session() {
     let (mut f, s) = with_ai("ai-follow-up");
+    f.runs(s, "df -h /", "/ 100%\r\n", 0);
     f.ask(s, "disk space");
-    f.model_says(s, suggests(&["df -h"]));
-    f.runs(s, "df -h", "78G full\r\n", 0);
+    f.model_says(s, suggests(&["du -sh"]));
+    let _ = f.listen(s);
+    f.run(s, 0);
+    f.runs(s, "du -sh", "78G full\r\n", 0);
+    // More than the terminal itself remembers.
+    for i in 0..9 {
+        f.runs(s, &format!("ls {i}"), "a b\r\n", 0);
+    }
     f.ask(s, "and now?");
     let shown = tero_ai::prompt::shown(&f.open(s).task);
-    for part in ["disk space", "Try this.", "78G full", "and now?"] {
-        assert!(shown.contains(part), "{part} in {shown}");
+    let mut at = 0;
+    for part in [
+        "/ 100%",
+        "disk space",
+        "Try this.",
+        "Your command was run",
+        "78G full",
+        "The person ran a command",
+        "ls 0",
+        "ls 8",
+        "and now?",
+    ] {
+        at += shown[at..]
+            .find(part)
+            .unwrap_or_else(|| panic!("{part} in {shown}"));
     }
+    // Another session knows nothing of it.
+    let host = f.app.safe.hosts[0].id;
+    let other = live_on(&mut f, host);
+    f.ask(other, "and here?");
+    let shown = tero_ai::prompt::shown(&f.open(other).task);
+    assert!(!shown.contains("78G") && shown.contains("and here?"));
 }
 
 #[test]
@@ -1824,8 +1850,44 @@ fn a_command_for_another_host_runs_there() {
         (here.typed(), there.typed()),
         ("".into(), "uptime\r".into())
     );
-    f.runs(on, "uptime", "up\r\n", 0);
+    f.runs(on, "uptime", "up 9 days\r\n", 0);
     assert!(matches!(f.step(s, 0), StepState::Ran(_)));
+    f.ask(s, "so?");
+    let shown = tero_ai::prompt::shown(&f.open(s).task);
+    assert!(shown.contains("Your command was run on db-1"), "{shown}");
+    assert!(shown.contains("up 9 days"));
+}
+
+#[test]
+fn what_a_never_send_host_printed_is_not_remembered_elsewhere() {
+    let (mut f, s) = with_ai("ai-never-elsewhere");
+    let db = tero_core::Host::new("db-1", "10.0.0.2", "deploy");
+    let id = db.id;
+    f.app.safe.hosts.push(db);
+    let on = live_on(&mut f, id);
+    let (_here, _there) = (f.listen(s), f.listen(on));
+    f.ask(s, "is db-1 up?");
+    f.model_says(
+        s,
+        AiEvent::Done(Answer {
+            text: "Look.".into(),
+            commands: vec![tero_ai::Command {
+                line: "uptime".into(),
+                host: Some("db-1".into()),
+                danger: tero_ai::danger::classify("uptime"),
+            }],
+        }),
+    );
+    f.run(s, 0);
+    f.app.safe.hosts.iter_mut().for_each(|h| {
+        if h.id == id {
+            h.ai = tero_ai::AiPolicy::NeverSend;
+        }
+    });
+    f.runs(on, "uptime", "up 9 days\r\n", 0);
+    f.ask(s, "so?");
+    let shown = tero_ai::prompt::shown(&f.open(s).task);
+    assert!(!shown.contains("up 9 days"), "{shown}");
 }
 
 #[test]

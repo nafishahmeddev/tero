@@ -167,8 +167,8 @@ fn answer<'a>(
         } => {
             if text.trim().is_empty() {
                 InlineBody::Thinking {
-                    doing: match (started, e.task.ran.is_empty()) {
-                        (false, false) => "Reading the last command",
+                    doing: match (started, e.reads_a_command()) {
+                        (false, true) => "Reading the last command",
                         _ => "Thinking",
                     },
                 }
@@ -205,7 +205,7 @@ fn answer<'a>(
             },
         },
         Stage::Failed(why) => InlineBody::Failed {
-            why: why.words(e.task.kind),
+            why: why.words(e.asks.kind),
             way_out: match why {
                 AiError::Offline | AiError::Unavailable | AiError::NotFound | AiError::Auth => {
                     Some(("Open Settings", on(OnAnswer::Settings)))

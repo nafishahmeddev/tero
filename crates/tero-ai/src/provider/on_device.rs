@@ -287,7 +287,9 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn the_real_model_answers() {
-        use crate::{CancelToken, Event, HostFacts, Ran, Source, Task, TaskKind, prepare};
+        use crate::{
+            CancelToken, Event, HostFacts, Part, Ran, Source, Task, TaskKind, Turn, prepare,
+        };
         println!("{:?}", OnDevice.availability().await);
         let text = |s: &str| prepare(s, Source::Output, Default::default()).expect("text");
         let host = HostFacts {
@@ -296,16 +298,33 @@ mod tests {
             shell: Some("bash".into()),
             named: vec![],
         };
-        let mut fix = Task::new(TaskKind::Fix, text("Why did this fail?"), host.clone());
-        fix.ran = vec![Ran {
+        let of = |kind, turns: Vec<Turn>| {
+            let mut t = Task::new(kind, text("Is nginx up?"), host.clone());
+            turns.into_iter().for_each(|turn| {
+                t.thread.push(turn);
+            });
+            t
+        };
+        let failed = Turn::Ran(Ran {
             command: Some(text("sudo systemctl restart ngnix")),
-            output: Some(text(
+            folder: None,
+            output: Part::Whole(text(
                 "Failed to restart ngnix.service: Unit ngnix.service not found.",
             )),
             exit: Some(5),
-        }];
-        let mut explain = Task::new(TaskKind::Explain, text("Explain 1 line"), host.clone());
-        explain.selection = Some(text("12:04:55 ERROR upstream timed out: billing-svc"));
+            suggested: false,
+            on: None,
+        });
+        let why = Turn::Asked {
+            words: text("Why did this fail?"),
+            lines: Part::None,
+        };
+        let fix = of(TaskKind::Fix, vec![failed, why]);
+        let line = Turn::Asked {
+            words: text("Explain 1 line"),
+            lines: Part::Whole(text("12:04:55 ERROR upstream timed out: billing-svc")),
+        };
+        let explain = of(TaskKind::Explain, vec![line]);
         let ask = Task::new(TaskKind::Ask, text("show free disk space"), host);
         for task in [ask, fix, explain] {
             let start = std::time::Instant::now();

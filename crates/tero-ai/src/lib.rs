@@ -3,7 +3,8 @@
 //! rated ([`danger`]), what the model is told ([`prompt`]) and how its
 //! answer is read ([`parse`]), and the providers that run a model
 //! ([`provider`]). [`run`] ties them together into one stream of
-//! [`Event`]s. The plan and its rules: docs/design/ai-v0.2.md.
+//! [`Event`]s. The plan and its rules: docs/design/ai-v0.3.md
+//! and docs/design/ai-thread.md.
 //!
 //! The rules this crate keeps, each tested:
 //! - Nothing a model writes runs by itself: an answer is text, and this
@@ -24,59 +25,38 @@ pub mod parse;
 pub mod prompt;
 pub mod provider;
 mod run;
+pub mod thread;
 
 pub use context::{AiPolicy, Blocked, Prepared, Source, prepare};
 pub use provider::{Availability, CancelToken, Provider, ProviderKind};
 pub use run::run;
+pub use thread::{Part, Ran, Sight, Thread, Turn, TurnId};
 
-/// What the person asked, and all that goes with it. Every text in it is
-/// [`Prepared`]: nothing else reaches a model.
+use std::borrow::Cow;
+
+/// What a model is asked: all that happened in the session, ending in
+/// the question. Every text in it is [`Prepared`]: nothing else reaches a
+/// model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     pub kind: TaskKind,
-    /// The question, in the person's words or a button's.
-    pub words: Prepared,
-    /// The lines it is about, when some were selected.
-    pub selection: Option<Prepared>,
-    /// Commands that ran, oldest first. A fix is about the last.
-    pub ran: Vec<Ran>,
-    /// Questions answered before in this session, oldest first.
-    pub earlier: Vec<Exchange>,
+    pub thread: Thread,
     /// The folder the shell is in.
     pub folder: Option<Prepared>,
     pub host: HostFacts,
 }
 
-/// A command that ran.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ran {
-    pub command: Option<Prepared>,
-    pub output: Option<Prepared>,
-    pub exit: Option<i32>,
-}
-
-/// An earlier question and its answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Exchange {
-    pub question: Prepared,
-    pub answer: Prepared,
-}
-
-/// How many earlier exchanges a question carries.
-pub const CARRIED: usize = 3;
-
-/// The least that is kept of a text when it must be cut to fit.
-const LEAST: usize = 1024;
-
 impl Task {
     /// A question with nothing but the host to go with it.
     pub fn new(kind: TaskKind, words: Prepared, host: HostFacts) -> Self {
+        let mut thread = Thread::default();
+        thread.push(Turn::Asked {
+            words,
+            lines: Part::None,
+        });
         Self {
             kind,
-            words,
-            selection: None,
-            ran: Vec::new(),
-            earlier: Vec::new(),
+            thread,
             folder: None,
             host,
         }
@@ -84,12 +64,9 @@ impl Task {
 
     /// Every text it sends.
     fn texts(&self) -> impl Iterator<Item = &Prepared> {
-        let ran = self.ran.iter().flat_map(|r| [&r.command, &r.output]);
-        std::iter::once(&self.words)
-            .chain(&self.selection)
-            .chain(&self.folder)
-            .chain(ran.flatten())
-            .chain(self.earlier.iter().flat_map(|e| [&e.question, &e.answer]))
+        self.folder
+            .iter()
+            .chain(self.thread.turns().flat_map(Turn::texts))
     }
 
     /// Secrets masked across everything it sends.
@@ -106,26 +83,11 @@ impl Task {
         self.len() == 0
     }
 
-    /// Made to fit `room` bytes: the oldest exchanges go first, then the
-    /// oldest commands, then the start of the longest text left. The
-    /// question is never touched.
+    /// Made to fit `room` bytes, as [`Thread::fit`] says.
     pub fn fit(mut self, room: usize) -> Self {
-        while self.len() > room {
-            if !self.earlier.is_empty() {
-                self.earlier.remove(0);
-            } else if self.ran.len() > 1 {
-                self.ran.remove(0);
-            } else {
-                let over = self.len() - room;
-                let outputs = self.ran.iter_mut().filter_map(|r| r.output.as_mut());
-                let longest = outputs.chain(&mut self.selection).max_by_key(|p| p.len());
-                match longest {
-                    Some(p) if p.len() > LEAST => {
-                        p.keep_end(p.len().saturating_sub(over).max(LEAST));
-                    }
-                    _ => break,
-                }
-            }
+        let folder = self.folder.as_ref().map_or(0, Prepared::len);
+        if let Cow::Owned(cut) = self.thread.fit(room.saturating_sub(folder)) {
+            self.thread = cut;
         }
         self
     }
@@ -239,54 +201,5 @@ impl AiError {
             }
             _ => self.to_string(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn p(s: &str) -> Prepared {
-        prepare(s, Source::Output, AiPolicy::Allow).expect("prepared")
-    }
-
-    #[test]
-    fn what_is_too_long_loses_its_oldest_first_and_never_the_question() {
-        let long = "x1 y2\n".repeat(100);
-        let mut task = Task::new(TaskKind::Ask, p("why is it slow?"), HostFacts::default());
-        for i in 0..3 {
-            task.earlier.push(Exchange {
-                question: p(&format!("question {i}")),
-                answer: p(&long),
-            });
-        }
-        let ran = |c: &str, out: &str| Ran {
-            command: Some(p(c)),
-            output: Some(p(out)),
-            exit: Some(1),
-        };
-        task.ran = vec![
-            ran("old", &long),
-            ran("new", &format!("{}\n", "z3 w4 ".repeat(8)).repeat(119)),
-        ];
-        let whole = task.clone().fit(usize::MAX);
-        assert_eq!(whole, task);
-        let some = task.clone().fit(task.len() - 100);
-        assert_eq!(some.earlier.len(), 2);
-        assert_eq!(some.earlier[0].question.text(), "question 1");
-        let least = task.fit(1500);
-        assert!(least.earlier.is_empty() && least.ran.len() == 1);
-        assert!(least.len() <= 1500, "{}", least.len());
-        assert_eq!(
-            least.ran[0].command.as_ref().map(Prepared::text),
-            Some("new")
-        );
-        assert_eq!(least.words.text(), "why is it slow?");
-        assert!(
-            least.ran[0]
-                .output
-                .as_ref()
-                .is_some_and(|o| o.lines_left_out() > 0)
-        );
     }
 }

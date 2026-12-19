@@ -8,6 +8,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 mod app;
 mod assist;
+mod conversation;
 mod design_lint;
 mod icon;
 mod keymap;

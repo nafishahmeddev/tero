@@ -83,7 +83,8 @@ fn line_of(text: &str, at: usize) -> &str {
 // ------------------------------------------------------------ key blocks
 
 /// `-----BEGIN … PRIVATE KEY-----` through its `END` line, or to the end
-/// of the text when the end is missing (a cut-off selection).
+/// of the text when the end is missing (a cut-off selection). An `END`
+/// whose start is missing takes the lines of key above it.
 fn key_blocks(text: &str, spans: &mut Vec<Range<usize>>) {
     let mut from = 0;
     while let Some(begin) = text[from..].find("-----BEGIN ").map(|i| from + i) {
@@ -91,6 +92,7 @@ fn key_blocks(text: &str, spans: &mut Vec<Range<usize>>) {
             Some(i) => begin + 11 + i + 5,
             None => break,
         };
+        key_ends(text, from..begin, spans);
         let label = &text[begin + 11..head_end - 5];
         if !label.ends_with("PRIVATE KEY") {
             from = head_end;
@@ -105,6 +107,38 @@ fn key_blocks(text: &str, spans: &mut Vec<Range<usize>>) {
             .unwrap_or(text.len());
         spans.push(begin..end);
         from = end;
+    }
+    key_ends(text, from..text.len(), spans);
+}
+
+/// The key lines above each private key's `END` line in `within`.
+fn key_ends(text: &str, within: Range<usize>, spans: &mut Vec<Range<usize>>) {
+    let of_key = |line: &str| {
+        let line = line.trim();
+        !line.is_empty()
+            && line
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    };
+    let mut at = within.start;
+    while let Some(i) = text[at..within.end].find("-----END ") {
+        let mark = at + i;
+        at = mark + 9;
+        let Some(end) = text[at..within.end].find("-----").map(|j| at + j) else {
+            return;
+        };
+        if !text[at..end].ends_with("PRIVATE KEY") {
+            continue;
+        }
+        let mut start = mark;
+        for line in text[within.start..mark].split_inclusive('\n').rev() {
+            if !of_key(line) {
+                break;
+            }
+            start -= line.len();
+        }
+        at = end + 5;
+        spans.push(start..at);
     }
 }
 
@@ -558,6 +592,10 @@ mod tests {
         assert_eq!(m(&format!("cat id\n{key}\n$ ")), "cat id\n‹secret›\n$ ");
         // Cut off: masked to the end.
         assert_eq!(m("x\n-----BEGIN RSA PRIVATE KEY-----\nMIIE"), "x\n‹secret›");
+        assert_eq!(
+            m("a line\nAAAAb3\nMIIE=\n-----END RSA PRIVATE KEY-----\ny"),
+            "a line\n‹secret›\ny"
+        );
         // A certificate is public.
         let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
         assert_eq!(m(cert), cert);

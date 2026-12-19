@@ -1,15 +1,16 @@
 //! AI in one session: the question being typed at its prompt, the
 //! answers between its lines, the commands they suggest and how those
 //! ended. State only: `app/ai.rs` runs the model and the commands, and
-//! `screen/ai.rs` draws it. Rules: docs/design/ai-v0.3.md.
+//! `screen/ai.rs` draws it; `conversation.rs` is what the model knows. Rules: docs/design/ai-v0.3.md.
+use crate::conversation::{Conversation, Kinds, Question};
 use crate::session::{Session, SessionId};
 use iced::task::Handle;
 use iced::widget::text_editor::{Action, Content};
 use std::time::{Duration, Instant};
 use tero_ai::provider::address::Address;
 use tero_ai::{
-    AiError, AiPolicy, Answer, CARRIED, Command, Event, HostFacts, Prepared, ProviderKind, Source,
-    Task, TaskKind, danger, prepare,
+    AiError, AiPolicy, Answer, Command, Event, ProviderKind, Sight, Task, TaskKind, Turn, TurnId,
+    danger,
 };
 use tero_core::safe::Lookup;
 use tero_core::settings::AiSettings;
@@ -76,20 +77,18 @@ fn host(ai: &AiSettings) -> Option<String> {
 // ---- What goes with a question -------------------------------------------
 
 /// Something that goes with a question, as a chip that can be taken off.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chip {
     pub label: String,
     pub what: With,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum With {
     Folder(String),
-    /// Commands that ran, oldest first.
-    Ran(Vec<Ran>),
     Selection(String),
-    /// The exchanges before it.
-    Earlier,
+    /// All that happened in the session before it.
+    Session,
 }
 
 /// `command` short enough for a chip.
@@ -104,14 +103,14 @@ fn short(command: &str) -> String {
 }
 
 impl Chip {
-    /// What goes with a question by itself: the folder, what ran since
-    /// the last question (or the last command), the lines selected and
-    /// the answers before it.
+    /// What goes with a question by itself: the folder, the lines
+    /// selected, and the session so far, of which the model has `sight`.
+    /// `last` is its last command.
     pub fn all(
         folder: Option<&str>,
-        ran: Vec<Ran>,
         selection: Option<String>,
-        earlier: Option<&str>,
+        sight: Sight,
+        last: Option<&Ran>,
     ) -> Vec<Self> {
         let mut chips = Vec::new();
         if let Some(f) = folder {
@@ -120,35 +119,45 @@ impl Chip {
                 what: With::Folder(f.to_owned()),
             });
         }
-        if let Some(q) = earlier {
-            chips.push(Chip {
-                label: format!("After \"{}\"", short(q)),
-                what: With::Earlier,
-            });
-        }
         if let Some(text) = selection {
             let n = text.trim_end().lines().count();
             chips.push(Chip {
                 label: format!("{} selected", count(n, "line")),
                 what: With::Selection(text),
             });
-        } else if let Some(last) = ran.last() {
-            let label = match (ran.len(), &last.command) {
-                (1, Some(c)) => {
-                    let how = last
-                        .failed
-                        .as_ref()
-                        .map(|f| format!(", {}", lower_first(f)));
-                    format!("{}{}", short(c), how.unwrap_or_default())
-                }
-                (n, _) => format!("Last {}", count(n, "command")),
-            };
+        }
+        let one = last.filter(|_| sight.commands == 1 && sight.answers == 0);
+        let label = match (one.and_then(|r| Some((r, r.command.as_ref()?))), sight) {
+            (Some((r, c)), _) => {
+                let how = r.failed.as_ref().map(|f| format!(", {}", lower_first(f)));
+                format!("{}{}", short(c), how.unwrap_or_default())
+            }
+            (None, s) => {
+                let some = |n, what| (n > 0).then(|| count(n, what));
+                let both = [some(s.commands, "command"), some(s.answers, "answer")];
+                both.into_iter().flatten().collect::<Vec<_>>().join(", ")
+            }
+        };
+        if !label.is_empty() {
             chips.push(Chip {
                 label,
-                what: With::Ran(ran),
+                what: With::Session,
             });
         }
         chips
+    }
+
+    /// `q` with what `chips` says goes with it.
+    pub fn attach(chips: &[Chip], mut q: Question) -> Question {
+        q.goes_on = chips.iter().any(|c| c.what == With::Session);
+        for chip in chips {
+            match &chip.what {
+                With::Folder(f) => q.folder = Some(f.clone()),
+                With::Selection(s) => q.lines = Some(s.clone()),
+                With::Session => {}
+            }
+        }
+        q
     }
 }
 
@@ -221,68 +230,7 @@ impl Ask {
     }
 }
 
-/// `text` ready to be sent, unless nothing is left of it.
-fn ready(text: &str, source: Source) -> Option<Prepared> {
-    prepare(text, source, AiPolicy::Allow).ok()
-}
-
-/// `r` as it is sent.
-fn sent(r: &Ran) -> tero_ai::Ran {
-    tero_ai::Ran {
-        command: r.command.as_deref().and_then(|c| ready(c, Source::Line)),
-        output: ready(&String::from_utf8_lossy(&r.output), Source::Output),
-        exit: r.exit,
-    }
-}
-
 // ---- What is sent --------------------------------------------------------
-
-/// The kinds of text a request sends. Agreeing to one kind says nothing
-/// of another.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Kinds {
-    words: bool,
-    folder: bool,
-    ran: bool,
-    selection: bool,
-    earlier: bool,
-}
-
-impl Kinds {
-    pub fn of(task: &Task) -> Self {
-        Self {
-            words: true,
-            folder: task.folder.is_some(),
-            ran: !task.ran.is_empty(),
-            selection: task.selection.is_some(),
-            earlier: !task.earlier.is_empty(),
-        }
-    }
-
-    fn within(self, agreed: Self) -> bool {
-        self.and(agreed) == self
-    }
-
-    fn and(self, o: Self) -> Self {
-        Self {
-            words: self.words && o.words,
-            folder: self.folder && o.folder,
-            ran: self.ran && o.ran,
-            selection: self.selection && o.selection,
-            earlier: self.earlier && o.earlier,
-        }
-    }
-
-    fn or(self, o: Self) -> Self {
-        Self {
-            words: self.words || o.words,
-            folder: self.folder || o.folder,
-            ran: self.ran || o.ran,
-            selection: self.selection || o.selection,
-            earlier: self.earlier || o.earlier,
-        }
-    }
-}
 
 /// What a request sends, shown before it goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,13 +303,16 @@ impl Sent {
 #[derive(Debug)]
 pub struct Exchange {
     pub block: BlockId,
+    /// The question as it is shown.
     pub question: String,
+    /// The question as it is put to the model, to ask it again.
+    pub asks: Question,
+    /// Its place in the conversation.
+    pub asked: TurnId,
     pub task: Box<Task>,
     /// Who answers: the provider its last request went to.
     pub source: String,
     pub stage: Stage,
-    /// The number of the last command that had ended when it was asked.
-    after: u64,
 }
 
 #[derive(Debug)]
@@ -414,14 +365,15 @@ pub enum StepState {
 }
 
 impl Exchange {
-    pub fn new(block: BlockId, question: String, task: Task, after: u64) -> Self {
+    fn new(block: BlockId, question: String, asks: Question, asked: TurnId, task: Task) -> Self {
         Self {
             block,
             question,
+            asks,
+            asked,
             task: Box::new(task),
             source: String::new(),
             stage: Stage::Failed(AiError::Cancelled),
-            after,
         }
     }
 
@@ -444,6 +396,12 @@ impl Exchange {
             last: Instant::now(),
             work,
         };
+    }
+
+    /// What happened last before it was a command.
+    pub fn reads_a_command(&self) -> bool {
+        let before = self.task.thread.turns().nth_back(1);
+        matches!(before, Some(Turn::Ran(_)))
     }
 
     /// The request out now, if one is.
@@ -557,19 +515,6 @@ impl Exchange {
                     && s.command.host.is_none()
                     && s.command.danger.level == danger::Level::Safe
             })
-    }
-
-    /// Its commands, as the follow-up's model is told of them, after its
-    /// words.
-    fn whole(&self) -> String {
-        let Stage::Answered { text, steps, .. } = &self.stage else {
-            return String::new();
-        };
-        let mut out = text.clone();
-        for s in steps {
-            out.push_str(&format!("\n\n```sh\n{}\n```", s.command.line));
-        }
-        out
     }
 
     /// What became of it, for its one line once it is closed.
@@ -732,6 +677,8 @@ pub struct Talk {
     pub picked: Option<(BlockId, String)>,
     /// What was shown before it went, and agreed to.
     agreed: Kinds,
+    /// What AI knows of the session.
+    pub talk: Conversation,
 }
 
 impl Talk {
@@ -762,11 +709,45 @@ impl Talk {
         self.said.iter().any(|e| e.work().is_some())
     }
 
-    /// Show `e`, in place of the one open.
-    pub fn say(&mut self, e: Exchange) {
-        self.open = Some(e.block);
+    /// Put `asks` to the model after all that happened, `ran` included,
+    /// its answer going to `block`, in place of the one open. `false`:
+    /// there is nothing to ask.
+    pub fn say<'a>(
+        &mut self,
+        block: BlockId,
+        question: String,
+        asks: Question,
+        ran: impl Iterator<Item = &'a Ran>,
+        room: usize,
+    ) -> bool {
+        self.talk.hear(ran, None);
+        let Some(asked) = self.talk.ask(&asks) else {
+            return false;
+        };
+        let Some(task) = self.talk.task(&asks, room) else {
+            return false;
+        };
+        self.open = Some(block);
         self.held = true;
-        self.said.push(e);
+        self.said
+            .push(Exchange::new(block, question, asks, asked, task));
+        true
+    }
+
+    /// Ask `block`'s question again, as it failed, after all that happened since.
+    pub fn again<'a>(
+        &mut self,
+        block: BlockId,
+        ran: impl Iterator<Item = &'a Ran>,
+        room: usize,
+    ) -> Option<()> {
+        let failed = |e: &&mut Exchange| e.block == block && matches!(e.stage, Stage::Failed(_));
+        let e = self.said.iter_mut().find(failed)?;
+        self.talk.take_back(e.asked);
+        self.talk.hear(ran, None);
+        e.asked = self.talk.ask(&e.asks)?;
+        *e.task = self.talk.task(&e.asks, room)?;
+        Some(())
     }
 
     pub fn remember(&mut self, question: &str) {
@@ -778,64 +759,6 @@ impl Talk {
         if let Some(a) = &mut self.ask {
             a.recall(&self.asked, up);
         }
-    }
-
-    /// The last question that was answered.
-    pub fn last_question(&self) -> Option<&str> {
-        let answered = |e: &&Exchange| matches!(e.stage, Stage::Answered { .. });
-        self.said
-            .iter()
-            .rfind(answered)
-            .map(|e| e.question.as_str())
-    }
-
-    /// Of `ran`, what goes with the next question: all since the last
-    /// one, or else the last command.
-    pub fn since<'a>(&self, ran: impl Iterator<Item = &'a Ran>) -> Vec<Ran> {
-        let after = self.said.last().map_or(0, |e| e.after);
-        let all: Vec<&Ran> = ran.collect();
-        let new: Vec<Ran> = all
-            .iter()
-            .filter(|r| !self.said.is_empty() && r.number > after)
-            .map(|r| (*r).clone())
-            .collect();
-        if new.is_empty() {
-            all.last().map(|r| (*r).clone()).into_iter().collect()
-        } else {
-            new
-        }
-    }
-
-    /// The last exchanges, as a follow-up carries them.
-    fn carried(&self) -> Vec<tero_ai::Exchange> {
-        let mut out: Vec<_> = self
-            .said
-            .iter()
-            .rev()
-            .filter_map(|e| {
-                Some(tero_ai::Exchange {
-                    question: ready(&e.question, Source::Line)?,
-                    answer: ready(&e.whole(), Source::Selection)?,
-                })
-            })
-            .take(CARRIED)
-            .collect();
-        out.reverse();
-        out
-    }
-
-    /// `words` as a task, with what `chips` says goes with it.
-    pub fn task(&self, words: &str, chips: &[Chip], host: HostFacts) -> Option<Task> {
-        let mut task = Task::new(TaskKind::Ask, ready(words, Source::Line)?, host);
-        for chip in chips {
-            match &chip.what {
-                With::Folder(f) => task.folder = ready(f, Source::Line),
-                With::Ran(all) => task.ran = all.iter().map(sent).collect(),
-                With::Selection(s) => task.selection = ready(s, Source::Selection),
-                With::Earlier => task.earlier = self.carried(),
-            }
-        }
-        Some(task)
     }
 
     /// Whether `task` sends a kind of text not agreed to yet.
@@ -858,7 +781,12 @@ impl Talk {
         let is_it = |e: &&mut Exchange| e.work().is_some_and(|w| w.run == run);
         let e = self.said.iter_mut().find(is_it)?;
         let sent = e.work()?.sent;
-        Some((sent, e.on_event(run, event)?))
+        let ended = e.on_event(run, event)?;
+        if let Stage::Answered { text, steps, .. } = &e.stage {
+            let lines = steps.iter().map(|s| s.command.line.as_str());
+            self.talk.answer(text, lines);
+        }
+        Some((sent, ended))
     }
 
     /// Stops the model answering `block`. What it had sent, and its
@@ -866,17 +794,26 @@ impl Talk {
     pub fn stop(&mut self, block: BlockId) -> Option<(Sent, Option<Exchange>)> {
         let e = self.exchange_mut(block)?;
         let sent = e.work()?.sent;
-        let gone = (!e.stop()).then(|| self.take(block)).flatten();
+        let came = e.stop();
+        if let (true, Stage::Answered { text, .. }) = (came, &e.stage) {
+            let text = text.clone();
+            self.talk.answer(&text, std::iter::empty());
+        }
+        let gone = (!came).then(|| self.take(block)).flatten();
         Some((sent, gone))
     }
 
-    /// Take `block`'s exchange out.
+    /// Take `block`'s exchange out, with its question if it has no answer.
     pub fn take(&mut self, block: BlockId) -> Option<Exchange> {
         let i = self.said.iter().position(|e| e.block == block)?;
         if self.open == Some(block) {
             self.open = None;
         }
-        Some(self.said.remove(i))
+        let e = self.said.remove(i);
+        if !matches!(e.stage, Stage::Answered { .. }) {
+            self.talk.take_back(e.asked);
+        }
+        Some(e)
     }
 
     /// What the run key does: the newest thing on screen goes first.
@@ -1015,21 +952,18 @@ impl Talk {
         self.held = false;
     }
 
-    /// Forget exchanges whose place in the terminal is gone, but for those
-    /// a follow-up carries.
+    /// Forget exchanges whose place in the terminal is gone. What was said
+    /// stays in the conversation.
     pub fn forget(&mut self, has: impl Fn(BlockId) -> bool) {
-        let keep = self.said.len().saturating_sub(CARRIED);
-        let mut i = 0;
-        self.said.retain(|e| {
-            i += 1;
-            i > keep || e.work().is_some() || has(e.block)
-        });
+        self.said.retain(|e| e.work().is_some() || has(e.block));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversation::{ready, tests::ran as ran_with};
+    use tero_ai::{HostFacts, Source};
     use tero_core::{Host, Safe};
 
     fn work(run: u64) -> Work {
@@ -1063,12 +997,18 @@ mod tests {
         })
     }
 
+    /// "why?" is out, as `block` and request `run`.
+    fn says(t: &mut Talk, block: BlockId, run: u64) {
+        let asks = Question::new(TaskKind::Ask, "why?", HostFacts::default());
+        assert!(t.say(block, "why?".into(), asks, [].iter(), usize::MAX));
+        let e = t.exchange_mut(block).expect("it");
+        e.start(work(run), "On this Mac".into());
+    }
+
     /// A conversation with one question out, as block 7 and request 1.
     fn asked() -> Talk {
         let mut t = Talk::default();
-        let mut e = Exchange::new(7, "why?".into(), task("why?"), 0);
-        e.start(work(1), "On this Mac".into());
-        t.say(e);
+        says(&mut t, 7, 1);
         t
     }
 
@@ -1079,13 +1019,7 @@ mod tests {
     }
 
     fn ran(number: u64, command: &str, exit: i32) -> Ran {
-        Ran {
-            number,
-            command: Some(command.into()),
-            output: b"out\r\n".to_vec(),
-            exit: Some(exit),
-            failed: (exit != 0).then(|| format!("Exit {exit}")),
-        }
+        ran_with(number, command, "out\r\n", exit)
     }
 
     fn states(t: &Talk) -> Vec<&StepState> {
@@ -1260,42 +1194,61 @@ mod tests {
         assert_eq!(states(&t)[0], &StepState::Ready);
     }
 
-    #[test]
-    fn a_follow_up_carries_the_last_answers_and_what_ran_since() {
-        let mut t = Talk::default();
-        assert_eq!(t.since([].iter()).len(), 0);
-        let all: Vec<Ran> = (1..=4).map(|n| ran(n, "ls", 0)).collect();
-        assert_eq!(t.since(all.iter()).len(), 1, "the last, at first");
-        for n in 0..5_u64 {
-            let mut e = Exchange::new(n, format!("q{n}"), task("q"), 2);
-            e.start(work(n), String::new());
-            t.say(e);
-            t.on_event(n, done(&format!("a{n}"), &["df -h"]));
-        }
-        let since = t.since(all.iter());
-        assert_eq!(since.iter().map(|r| r.number).collect::<Vec<_>>(), [3, 4]);
-        let chips = Chip::all(Some("~/app"), since, None, t.last_question());
-        let labels: Vec<_> = chips.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["~/app", "After \"q4\"", "Last 2 commands"]);
-        let task = t
-            .task("and now?", &chips, HostFacts::default())
-            .expect("task");
-        assert_eq!(task.earlier.len(), CARRIED);
-        assert_eq!(task.earlier[0].question.text(), "q2");
-        assert!(task.earlier[0].answer.text().contains("df -h"));
-        assert_eq!(task.ran.len(), 2);
-        assert!(task.folder.is_some());
-        let bare = t.task("and now?", &[], HostFacts::default()).expect("task");
-        assert!(bare.earlier.is_empty() && bare.ran.is_empty() && bare.folder.is_none());
+    fn shown(t: &Talk) -> String {
+        tero_ai::prompt::shown(&t.opened().expect("open").task)
     }
 
     #[test]
-    fn selected_lines_go_instead_of_the_last_command() {
-        let chips = Chip::all(None, vec![ran(1, "ls", 0)], Some("one\ntwo\n".into()), None);
-        assert_eq!(chips.len(), 1);
-        assert_eq!(chips[0].label, "2 lines selected");
-        let failed = Chip::all(None, vec![ran(1, "systemctl restart x", 5)], None, None);
-        assert_eq!(failed[0].label, "systemctl restart x, exit 5");
+    fn the_conversation_holds_what_was_answered_and_not_what_was_taken_back() {
+        let mut t = answered(&["df -h"]);
+        says(&mut t, 8, 2);
+        assert!(shown(&t).contains("So.") && shown(&t).contains("df -h"));
+        // Stopped before a word came: it never was asked.
+        t.stop(8).expect("stopped");
+        says(&mut t, 9, 3);
+        assert_eq!(shown(&t).matches("why?").count(), 2);
+        // Stopped halfway: what came was said.
+        t.on_event(3, Event::Text("Half of".into()));
+        t.stop(9).expect("stopped");
+        says(&mut t, 10, 4);
+        assert!(shown(&t).contains("Half of"));
+    }
+
+    #[test]
+    fn asked_again_it_stands_after_what_ran_since() {
+        let mut t = asked();
+        t.on_event(1, Event::Failed(AiError::Offline));
+        t.again(7, [ran(1, "ping x", 0)].iter(), usize::MAX)
+            .expect("again");
+        let shown = shown(&t);
+        assert_eq!(shown.matches("why?").count(), 1);
+        assert!(shown.find("ping x") < shown.find("why?"), "{shown}");
+    }
+
+    #[test]
+    fn the_chips_say_what_goes_and_taking_one_off_leaves_it_out() {
+        let labels = |chips: &[Chip]| chips.iter().map(|c| c.label.clone()).collect::<Vec<_>>();
+        let sight = |commands, answers| Sight {
+            commands,
+            answers,
+            ..Sight::default()
+        };
+        let failed = ran(1, "systemctl restart x", 5);
+        let one = Chip::all(None, None, sight(1, 0), Some(&failed));
+        assert_eq!(labels(&one), ["systemctl restart x, exit 5"]);
+        let lines = Some("one\ntwo\n".to_owned());
+        let mut all = Chip::all(Some("~/app"), lines, sight(5, 1), Some(&failed));
+        assert_eq!(
+            labels(&all),
+            ["~/app", "2 lines selected", "5 commands, 1 answer"]
+        );
+        assert!(Chip::all(None, None, sight(0, 0), None).is_empty());
+        let q = Question::new(TaskKind::Ask, "why?", HostFacts::default());
+        let with = Chip::attach(&all, q.clone());
+        assert!(with.goes_on && with.folder.is_some() && with.lines.is_some());
+        all.truncate(1);
+        let with = Chip::attach(&all, q);
+        assert!(!with.goes_on && with.folder.is_some() && with.lines.is_none());
     }
 
     #[test]
@@ -1326,7 +1279,7 @@ mod tests {
         t.agree(&plain);
         assert!(!t.must_show(&task("another")));
         let mut more = task("disk space");
-        more.selection = ready("lines", Source::Selection);
+        more.folder = ready("/srv", Source::Line);
         assert!(t.must_show(&more));
         t.agree(&more);
         assert!(!t.must_show(&more) && !t.must_show(&plain));
@@ -1336,15 +1289,11 @@ mod tests {
 
     #[test]
     fn a_preview_shows_all_that_goes_with_its_secrets_masked() {
-        let mut t = task("why?");
-        t.ran = vec![sent(&Ran {
-            number: 1,
-            command: Some("deploy --token=abcdefgh1234".into()),
-            output: b"denied".to_vec(),
-            exit: Some(5),
-            failed: None,
-        })];
-        let p = Preview::of(&t, "Anthropic");
+        let mut t = Talk::default();
+        let r = ran_with(1, "deploy --token=abcdefgh1234", "denied", 5);
+        let asks = Question::new(TaskKind::Ask, "why?", HostFacts::default());
+        assert!(t.say(1, "why?".into(), asks, [r].iter(), usize::MAX));
+        let p = Preview::of(&t.opened().expect("open").task, "Anthropic");
         assert_eq!(p.to, "Sends this to Anthropic");
         assert!(p.text.contains("deploy --token=‹secret›"), "{}", p.text);
         assert!(p.text.contains("denied") && p.text.contains("why?"));
@@ -1363,14 +1312,12 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_is_kept_for_follow_ups_after_its_place_is_gone() {
-        let mut t = Talk::default();
-        for n in 0..5 {
-            t.say(Exchange::new(n, "q".into(), task("q"), 0));
-        }
-        t.forget(|b| b == 0);
-        let left: Vec<_> = t.said.iter().map(|e| e.block).collect();
-        assert_eq!(left, [0, 2, 3, 4]);
+    fn an_answer_is_remembered_after_its_place_is_gone() {
+        let mut t = answered(&["df -h"]);
+        t.forget(|_| false);
+        assert!(t.said.is_empty());
+        says(&mut t, 8, 2);
+        assert!(shown(&t).contains("df -h"));
     }
 
     #[test]

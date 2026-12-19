@@ -10,8 +10,8 @@
 //!    line is kept, and a backspace takes back the character before it,
 //!    as on screen.
 //! 3. Trailing spaces go, and runs of blank lines are cut to two.
-//! 4. The text is capped by a [`Limit`], with one line saying how many
-//!    lines were left out.
+//! 4. The text is capped by a [`Limit`], with a line wherever some were
+//!    left out, saying how many.
 
 use std::borrow::Cow;
 
@@ -20,8 +20,15 @@ use std::borrow::Cow;
 pub enum Limit {
     /// The first lines (a selection to explain).
     Head { lines: usize, bytes: usize },
-    /// The last lines (a failed command's output, whose end matters).
-    Tail { lines: usize, bytes: usize },
+    /// The first and the last lines, and between them those that name an
+    /// error (a command's output).
+    Ends {
+        first: usize,
+        last: usize,
+        errors: usize,
+        /// For each of the three.
+        bytes: usize,
+    },
 }
 
 impl Limit {
@@ -30,10 +37,13 @@ impl Limit {
         lines: 200,
         bytes: 16 * 1024,
     };
-    /// Fix: the last 120 lines or 12 KB.
-    pub const FIX_OUTPUT: Limit = Limit::Tail {
-        lines: 120,
-        bytes: 12 * 1024,
+    /// A command's output: 20 lines, 60 at its end and 20 errors, at most
+    /// 4 KB of each.
+    pub const OUTPUT: Limit = Limit::Ends {
+        first: 20,
+        last: 60,
+        errors: 20,
+        bytes: 4 * 1024,
     };
     /// A command line or a request in words.
     pub const LINE: Limit = Limit::Head {
@@ -52,7 +62,18 @@ pub struct Cleaned {
 /// `raw` as the screen showed it, capped by `limit`.
 pub fn clean(raw: &str, limit: Limit) -> Cleaned {
     let stripped = strip(raw);
-    cap(tidy(&stripped), limit)
+    cap(&tidy(&stripped), limit)
+}
+
+/// `raw` as the screen showed it, all of it.
+pub fn whole(raw: &str) -> String {
+    tidy(&strip(raw)).join("\n")
+}
+
+/// `text`, clean already, capped by `limit`.
+pub fn cut(text: &str, limit: Limit) -> Cleaned {
+    let lines: Vec<Cow<'_, str>> = text.split('\n').map(Cow::Borrowed).collect();
+    cap(&lines, limit)
 }
 
 /// Removes escape sequences and control characters, keeping `\n`, `\t`,
@@ -209,69 +230,101 @@ fn overwrite(raw: &str) -> String {
 /// The words for lines a cap left out.
 pub fn omission(n: usize) -> String {
     if n == 1 {
-        "… 1 line left out …".to_string()
+        "‹1 line left out›".to_string()
     } else {
-        format!("… {n} lines left out …")
+        format!("‹{n} lines left out›")
     }
 }
 
-fn cap(lines: Vec<Cow<'_, str>>, limit: Limit) -> Cleaned {
-    let (max_lines, max_bytes, tail) = match limit {
-        Limit::Head { lines, bytes } => (lines, bytes, false),
-        Limit::Tail { lines, bytes } => (lines, bytes, true),
-    };
-    let total = lines.len();
-    let mut kept: Vec<&str> = Vec::new();
-    let mut bytes = 0;
-    let order: Box<dyn Iterator<Item = &Cow<'_, str>>> = if tail {
-        Box::new(lines.iter().rev())
-    } else {
-        Box::new(lines.iter())
-    };
-    for line in order {
-        if kept.len() == max_lines {
-            break;
-        }
-        let size = line.len() + 1;
-        if bytes + size > max_bytes {
+/// Whether a line of output names an error.
+fn names_error(line: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "error",
+        "fail",
+        "fatal",
+        "panic",
+        "denied",
+        "refused",
+        "not found",
+        "no such",
+        "cannot",
+        "can't",
+        "unable",
+        "exception",
+        "timed out",
+        "timeout",
+        "critical",
+        "emerg",
+        "killed",
+        "invalid",
+    ];
+    let line = line.to_lowercase();
+    WORDS.iter().any(|w| line.contains(w))
+}
+
+/// Of the lines `order` gives, the first `most` within `bytes`.
+fn take<'a>(
+    lines: &'a [Cow<'_, str>],
+    order: impl Iterator<Item = usize>,
+    most: usize,
+    mut bytes: usize,
+) -> Vec<(usize, &'a str)> {
+    let mut kept = Vec::new();
+    for i in order.take(most) {
+        let line = lines[i].as_ref();
+        if line.len() >= bytes {
+            // A line longer than the whole cap keeps its start.
             if kept.is_empty() {
-                // One line longer than the whole cap: keep its start (or
-                // end), cut on a character boundary.
-                let cut = if tail {
-                    let mut at = line.len().saturating_sub(max_bytes);
-                    while !line.is_char_boundary(at) {
-                        at += 1;
-                    }
-                    &line[at..]
-                } else {
-                    let mut at = max_bytes.min(line.len());
-                    while !line.is_char_boundary(at) {
-                        at -= 1;
-                    }
-                    &line[..at]
-                };
-                kept.push(cut);
+                let mut at = bytes.min(line.len());
+                while !line.is_char_boundary(at) {
+                    at -= 1;
+                }
+                kept.push((i, &line[..at]));
             }
             break;
         }
-        bytes += size;
-        kept.push(line);
+        bytes -= line.len() + 1;
+        kept.push((i, line));
     }
-    if tail {
-        kept.reverse();
-    }
-    let left_out = total - kept.len();
-    let mut out: Vec<String> = kept.into_iter().map(str::to_string).collect();
-    if left_out > 0 {
-        if tail {
-            out.insert(0, omission(left_out));
-        } else {
-            out.push(omission(left_out));
+    kept
+}
+
+fn cap(lines: &[Cow<'_, str>], limit: Limit) -> Cleaned {
+    let n = lines.len();
+    let kept = match limit {
+        Limit::Head { lines: most, bytes } => take(lines, 0..n, most, bytes),
+        Limit::Ends {
+            first,
+            last,
+            errors,
+            bytes,
+        } => {
+            let mut kept = take(lines, 0..n, first, bytes);
+            let from = kept.len();
+            let mut end = take(lines, (from..n).rev(), last, bytes);
+            end.reverse();
+            let to = end.first().map_or(n, |(i, _)| *i);
+            let wrong = (from..to).filter(|i| names_error(&lines[*i]));
+            kept.extend(take(lines, wrong, errors, bytes));
+            kept.extend(end);
+            kept
         }
+    };
+    let mut out: Vec<Cow<'_, str>> = Vec::with_capacity(kept.len());
+    let mut next = 0;
+    for (i, line) in &kept {
+        if *i > next {
+            out.push(Cow::Owned(omission(i - next)));
+        }
+        out.push(Cow::Borrowed(line));
+        next = i + 1;
+    }
+    if next < n {
+        out.push(Cow::Owned(omission(n - next)));
     }
     Cleaned {
         text: out.join("\n"),
-        lines_left_out: left_out,
+        lines_left_out: n - kept.len(),
     }
 }
 
@@ -342,16 +395,31 @@ mod tests {
         let c = clean(&raw, Limit::EXPLAIN);
         assert_eq!(c.lines_left_out, 50);
         assert!(c.text.starts_with("line 1\n"));
-        assert!(c.text.ends_with("line 200\n… 50 lines left out …"));
+        assert!(c.text.ends_with("line 200\n‹50 lines left out›"));
     }
 
     #[test]
-    fn failed_output_keeps_its_tail() {
-        let raw: String = (1..=200).map(|i| format!("line {i}\n")).collect();
-        let c = clean(&raw, Limit::FIX_OUTPUT);
-        assert_eq!(c.lines_left_out, 80);
-        assert!(c.text.starts_with("… 80 lines left out …\nline 81\n"));
+    fn output_keeps_its_ends_and_the_errors_between() {
+        let raw: String = (1..=200)
+            .map(|i| match i {
+                90 => "make: *** [api] Error 2\n".to_owned(),
+                _ => format!("line {i}\n"),
+            })
+            .collect();
+        let c = clean(&raw, Limit::OUTPUT);
+        assert_eq!(c.lines_left_out, 200 - 20 - 1 - 60);
+        assert!(c.text.starts_with("line 1\n"));
+        assert!(c.text.contains(
+            "line 20\n‹69 lines left out›\nmake: *** [api] Error 2\n‹50 lines left out›\nline 141"
+        ));
         assert!(c.text.ends_with("line 200"));
+        let short = "a\nb failed\nc";
+        assert_eq!(clean(short, Limit::OUTPUT).text, short);
+        // Errors everywhere: no more of them than the cap says.
+        let c = clean(&"it failed\n".repeat(500), Limit::OUTPUT);
+        assert_eq!(c.lines_left_out, 400);
+        let wide = format!("{}\n", "é".repeat(9000)).repeat(3);
+        assert!(clean(&wide, Limit::OUTPUT).text.len() <= 3 * 4 * 1024 + 80);
     }
 
     #[test]
@@ -369,7 +437,7 @@ mod tests {
 
     #[test]
     fn one_line_says_line() {
-        assert_eq!(omission(1), "… 1 line left out …");
+        assert_eq!(omission(1), "‹1 line left out›");
     }
 
     #[test]

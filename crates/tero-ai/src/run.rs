@@ -116,12 +116,22 @@ mod tests {
     use crate::danger::Level;
     use crate::provider::fake::{Fake, Script};
     use crate::provider::{ProviderKind, Unready};
-    use crate::{HostFacts, TaskKind};
+    use crate::{HostFacts, TaskKind, Turn};
     use std::time::Duration;
 
     fn ask(words: &str) -> Task {
         let words = prepare(words, Source::Line, AiPolicy::Allow).expect("prepared");
         Task::new(TaskKind::Ask, words, HostFacts::default())
+    }
+
+    /// A question about `lines`.
+    fn about(lines: &str) -> Turn {
+        Turn::Asked {
+            words: prepare("what?", Source::Line, AiPolicy::Allow).expect("prepared"),
+            lines: prepare(lines, Source::Selection, AiPolicy::Allow)
+                .ok()
+                .into(),
+        }
     }
 
     async fn events(p: Arc<dyn Provider>, task: Task, cancel: CancelToken) -> Vec<Event> {
@@ -148,7 +158,7 @@ mod tests {
     async fn the_prompt_sent_holds_only_prepared_text() {
         let fake = Arc::new(Fake::answering("ls\nLists."));
         let mut task = ask("what is this?");
-        task.selection = prepare("token=abcdefgh1234", Source::Selection, AiPolicy::Allow).ok();
+        task.thread.push(about("token=abcdefgh1234"));
         let _ = events(fake.clone(), task, CancelToken::new()).await;
         let prompts = fake.prompts.lock().expect("prompts");
         assert!(prompts[0].user.contains("token=‹secret›"));
@@ -177,12 +187,8 @@ mod tests {
         let fake = Arc::new(Fake::answering("ok"));
         let mut task = ask("what is this?");
         let long = "a b c d\n".repeat(1900);
-        task.selection = prepare(&long, Source::Selection, AiPolicy::Allow).ok();
-        task.ran = vec![crate::Ran {
-            command: None,
-            output: prepare(&long, Source::Output, AiPolicy::Allow).ok(),
-            exit: None,
-        }];
+        task.thread.push(about(&long));
+        task.thread.push(about(&long));
         let _ = events(fake.clone(), task, CancelToken::new()).await;
         let sent = fake.prompts.lock().expect("prompts")[0].user.len();
         assert!(sent < ProviderKind::OnDevice.room() + 1024, "{sent}");

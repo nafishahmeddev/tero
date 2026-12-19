@@ -27,10 +27,10 @@ One ordered record for each session:
 
 | # | Rule | Test |
 | --- | --- | --- |
-| T1 | Every request sends the whole record in the order it happened, with everything run since the last one. Ask, Suggest a fix, Explain and the next step all send the same record. | Order; each kind |
+| T1 | Every request sends the whole record in the order it happened, with everything run since the last one. Ask, Suggest a fix, Explain and the next step all send the same record. The first question takes in the last six commands, which is what the terminal remembers. | Order; each kind |
 | T2 | Always sent, never cut: the host, system, shell and folder, the question the conversation began with, and the newest question. | Smallest room |
 | T3 | Text is masked when it enters the record. Nothing unmasked is kept. | A password in output |
-| T4 | Long output keeps its first 20 and last 60 lines, and up to 20 lines between that name an error. "‹140 lines left out›" stands where the rest was. | Lengths; an error in the middle |
+| T4 | Long output keeps its first 20 and last 60 lines, and up to 20 lines between that name an error. "‹140 lines left out›" stands where the rest was. Of output over 64 KB the terminal keeps the end, and the record says so. Secrets are masked before anything is cut. | Lengths; an error in the middle |
 | T5 | When the record is more than the model can take: first the output of the oldest commands goes (the command and how it ended stay), then the text of the oldest answers (the question and its commands stay), then the oldest entries. The newest three outputs go last. | Each step, in order |
 | T6 | Nothing is cut in silence: the context line says what AI can still see. | Same numbers as sent |
 | T7 | No model is asked to summarise. | No such request exists |

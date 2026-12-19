@@ -32,8 +32,12 @@ pub struct Ran {
     pub number: u64,
     /// The line as typed, when it is known.
     pub command: Option<String>,
-    /// The end of what it printed, as bytes off the wire.
+    /// The folder it was started in, when the shell says it.
+    pub folder: Option<String>,
+    /// What it printed, as bytes off the wire.
     pub output: Vec<u8>,
+    /// It printed more than is kept, and `output` is the end of it.
+    pub cut: bool,
     /// Its exit code, when the shell said it.
     pub exit: Option<i32>,
     /// How it failed, in a few words, if it did: "Exit 5",
@@ -227,7 +231,9 @@ enum Stage {
     Typing(Box<Typed>),
     Running {
         command: Option<String>,
+        folder: Option<String>,
         output: Vec<u8>,
+        cut: bool,
         /// Told from the screen, not by the shell.
         guessed: bool,
         /// The end of the command may still be echoed.
@@ -295,10 +301,10 @@ impl Watch {
             Stage::Idle => {}
             Stage::Prompting(rows) => *rows += bytes[..n].iter().filter(|b| **b == b'\n').count(),
             Stage::Typing(t) => t.parser.advance(&mut t.term, &bytes[..n]),
-            Stage::Running { output, .. } => {
+            Stage::Running { output, cut, .. } => {
                 output.extend_from_slice(&bytes[..n]);
                 if output.len() > 2 * OUTPUT_KEPT {
-                    keep_end(output);
+                    *cut |= keep_end(output);
                 }
             }
         }
@@ -350,7 +356,9 @@ impl Watch {
         self.failed = false;
         self.stage = Stage::Running {
             command,
+            folder: self.folder.clone(),
             output: Vec::new(),
+            cut: false,
             guessed,
             echoes,
         };
@@ -364,7 +372,9 @@ impl Watch {
         }
         let Stage::Running {
             command,
+            folder,
             mut output,
+            mut cut,
             guessed,
             echoes,
         } = std::mem::take(&mut self.stage)
@@ -377,7 +387,7 @@ impl Watch {
             let line = output.iter().rposition(|b| *b == b'\n');
             output.truncate(line.map_or(0, |n| n + 1));
         }
-        keep_end(&mut output);
+        cut |= keep_end(&mut output);
         let failed = match exit {
             Some(0) => None,
             Some(e) if BY_HAND.contains(&e) => None,
@@ -397,7 +407,9 @@ impl Watch {
         self.ran.push_back(Ran {
             number: self.count,
             command,
+            folder,
             output,
+            cut,
             exit,
             failed,
         });
@@ -469,14 +481,15 @@ fn printed(output: &[u8]) -> bool {
         .is_empty()
 }
 
-/// Cut `output` to its end, from the start of a line.
-fn keep_end(output: &mut Vec<u8>) {
+/// Cut `output` to its end, from the start of a line, if it is too long.
+fn keep_end(output: &mut Vec<u8>) -> bool {
     if output.len() <= OUTPUT_KEPT {
-        return;
+        return false;
     }
     let from = output.len() - OUTPUT_KEPT;
     let line = output[from..].iter().position(|b| *b == b'\n');
     output.drain(..line.map_or(from, |n| from + n + 1));
+    true
 }
 
 #[cfg(test)]
@@ -504,6 +517,7 @@ mod tests {
         assert_eq!(f.command.as_deref(), Some("ls nope"));
         assert_eq!((f.exit, f.failed.as_deref()), (Some(2), Some("Exit 2")));
         assert!(String::from_utf8_lossy(&f.output).contains("No such file"));
+        assert!(!f.cut);
     }
 
     #[test]
@@ -635,7 +649,7 @@ mod tests {
         let lines: String = (0..40_000).map(|i| format!("line {i}\r\n")).collect();
         run(&mut t, "make", &lines, ";2");
         let f = t.failed().expect("failed");
-        assert!(f.output.len() <= OUTPUT_KEPT);
+        assert!(f.cut && f.output.len() <= OUTPUT_KEPT);
         assert!(f.output.starts_with(b"line "));
         assert!(String::from_utf8_lossy(&f.output).contains("line 39999"));
     }

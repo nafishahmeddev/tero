@@ -59,7 +59,7 @@ exchange in order.
 | R9 | `#` asks only where Tero knows the prompt is empty. Elsewhere `#` is a plain `#`, and ⌘I asks. | Editor, heredoc, typed text. |
 | R10 | Answers are drawn between lines of the terminal. They never enter the shell's screen, its size doesn't change, and copying output leaves them out. | View tests. |
 | R11 | While a full-screen program runs, answers are hidden and ⌘I is off, with the reason. | Alternate screen. |
-| R12 | A follow-up carries the last three exchanges and the output since, capped and masked like everything else. | Prompt tests. |
+| R12 | Replaced by T1–T7 of [ai-thread.md](ai-thread.md): a question carries all that happened in the session, masked, and cut only when the model has no room. | Thread and conversation tests. |
 | R13 | One answer is open at a time. Earlier ones close to one line and open again with a click. They last as long as the session and are not saved. | Open and close. |
 | R14 | A cloud model shows what it will be sent, in the same place, the first time in a session and whenever another kind of text goes with a question. Settings can turn that off. | Preview tests. |
 | R15 | When the model can't answer, the line says so before anything is typed, with the way out. | Each state. |

@@ -30,7 +30,7 @@ impl AiPolicy {
 pub enum Source {
     /// A selection to explain: its first 200 lines or 16 KB.
     Selection,
-    /// A failed command's output: its last 120 lines or 12 KB.
+    /// A command's output: its first and last lines, and its errors.
     Output,
     /// One command line, or a request in words.
     Line,
@@ -40,7 +40,7 @@ impl Source {
     fn limit(self) -> Limit {
         match self {
             Source::Selection => Limit::EXPLAIN,
-            Source::Output => Limit::FIX_OUTPUT,
+            Source::Output => Limit::OUTPUT,
             Source::Line => Limit::LINE,
         }
     }
@@ -76,33 +76,25 @@ impl Prepared {
     pub fn lines_left_out(&self) -> usize {
         self.lines_left_out
     }
-    /// Cut to its last whole lines within `room` bytes.
+    /// Cut to its last whole lines within `room` bytes, with a line that
+    /// says so.
     pub(crate) fn keep_end(&mut self, room: usize) {
+        /// What the line itself takes.
+        const SAYS: usize = 40;
         if self.text.len() <= room {
             return;
         }
-        let mut from = self.text.len() - room;
+        let mut from = self.text.len() - room.saturating_sub(SAYS);
         while !self.text.is_char_boundary(from) {
             from += 1;
         }
         if let Some(n) = self.text[from..].find('\n') {
             from += n + 1;
         }
-        self.lines_left_out += self.text[..from].lines().count();
-        self.text.drain(..from);
-    }
-    /// "Only the last 120 lines were sent.", when the text was cut.
-    pub fn cut_note(&self, source: Source) -> Option<String> {
-        if self.lines_left_out == 0 {
-            return None;
-        }
-        // The line that says what was left out is not one of them.
-        let sent = self.text.lines().count().saturating_sub(1);
-        Some(match source {
-            Source::Selection => format!("Only the first {sent} lines were sent."),
-            Source::Output => format!("Only the last {sent} lines were sent."),
-            Source::Line => "Only the start was sent.".to_owned(),
-        })
+        let gone = self.text[..from].lines().count();
+        self.lines_left_out += gone;
+        self.text
+            .replace_range(..from, &format!("{}\n", clean::omission(gone)));
     }
     /// Bytes this sends.
     pub fn len(&self) -> usize {
@@ -118,9 +110,25 @@ pub fn prepare(raw: &str, source: Source, policy: AiPolicy) -> Result<Prepared, 
     if policy == AiPolicy::NeverSend {
         return Err(Blocked::NeverSend);
     }
+    let empty = |text: &str| text.trim().is_empty().then_some(Blocked::Empty);
+    // Output is masked before its middle goes, so a key whose first line
+    // would be cut away is still known for one.
+    if source == Source::Output {
+        let whole = clean::whole(raw);
+        if let Some(b) = empty(&whole) {
+            return Err(b);
+        }
+        let masked = mask::mask(&whole);
+        let cut = clean::cut(&masked.text, source.limit());
+        return Ok(Prepared {
+            text: cut.text,
+            masked: masked.count,
+            lines_left_out: cut.lines_left_out,
+        });
+    }
     let cleaned = clean::clean(raw, source.limit());
-    if cleaned.text.trim().is_empty() {
-        return Err(Blocked::Empty);
+    if let Some(b) = empty(&cleaned.text) {
+        return Err(b);
     }
     let masked = mask::mask(&cleaned.text);
     Ok(Prepared {
@@ -164,16 +172,23 @@ mod tests {
     }
 
     #[test]
-    fn output_keeps_its_tail_and_says_so() {
-        let raw: String = (1..=130).map(|i| format!("line {i}\n")).collect();
-        let p = prepare(&raw, Source::Output, AiPolicy::Allow).expect("prepared");
-        assert_eq!(p.lines_left_out(), 10);
-        assert!(p.text().ends_with("line 130"));
-        assert_eq!(
-            p.cut_note(Source::Output).as_deref(),
-            Some("Only the last 120 lines were sent.")
+    fn a_key_cut_in_two_by_the_cap_is_masked_whole() {
+        let key = "MIIEowIBAAKCAQEA\n".repeat(100);
+        let raw = format!(
+            "{}-----BEGIN RSA PRIVATE KEY-----\n{key}-----END RSA PRIVATE KEY-----\n",
+            "x y z\n".repeat(30)
         );
-        let whole = prepare("a\nb", Source::Output, AiPolicy::Allow).expect("prepared");
-        assert_eq!(whole.cut_note(Source::Output), None);
+        let p = prepare(&raw, Source::Output, AiPolicy::Allow).expect("prepared");
+        assert!(!p.text().contains("MIIE"), "{}", p.text());
+        assert_eq!(p.masked(), 1);
+    }
+
+    #[test]
+    fn what_is_shortened_keeps_its_end_and_says_so() {
+        let raw: String = (1..=80).map(|i| format!("line {i}\n")).collect();
+        let mut p = prepare(&raw, Source::Output, AiPolicy::Allow).expect("prepared");
+        p.keep_end(200);
+        assert!(p.len() <= 200 && p.text().ends_with("line 80"));
+        assert!(p.text().starts_with(&clean::omission(p.lines_left_out())));
     }
 }
