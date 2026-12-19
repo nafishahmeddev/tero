@@ -1,61 +1,135 @@
-//! A model's text into an [`Answer`]. A command answer must be exactly a
-//! command line and one sentence (a fix says why it failed first); anything else is refused rather than
-//! guessed at. The danger rating is added here, from Tero's own rules.
+//! A model's text into an [`Answer`]: its words, and the commands it
+//! wrote as one-line blocks of shell. Anything else it wrote in a block
+//! stays in the words, to be read and copied but never run. The danger
+//! rating is added here, from Tero's own rules.
 
-use crate::{AiError, Answer, TaskKind, danger};
+use crate::danger::{self, reason};
+use crate::{AiError, Answer, Command};
 
-/// The finished text of `kind` as an answer.
-pub fn answer(kind: TaskKind, text: &str) -> Result<Answer, AiError> {
-    match kind {
-        TaskKind::Explain => {
-            let text = text.trim();
-            if text.is_empty() {
-                Err(AiError::Refused)
-            } else {
-                Ok(Answer::Explanation {
-                    text: text.to_string(),
-                })
-            }
+/// The finished text as an answer, to a question that named the hosts
+/// `named`.
+pub fn answer(text: &str, named: &[String]) -> Result<Answer, AiError> {
+    let (words, blocks) = split(text);
+    let mut commands: Vec<Command> = Vec::new();
+    for b in blocks {
+        let c = Command {
+            danger: danger::classify(&b.line),
+            host: b.host.and_then(|h| {
+                let same = |n: &&String| n.eq_ignore_ascii_case(&h);
+                named.iter().find(same).cloned()
+            }),
+            line: b.line,
+        };
+        if !commands.contains(&c) {
+            commands.push(c);
         }
-        TaskKind::Ask => command(text, false),
-        TaskKind::Fix => command(text, true),
     }
-}
-
-/// `line` then `note`, after `why` for a fix: each one line, none empty.
-/// A code fence around them and
-/// a `$ ` before the command are taken off; a model that adds more is
-/// refused.
-fn command(text: &str, fix: bool) -> Result<Answer, AiError> {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("```"))
-        .collect();
-    let (why, line, note) = match (fix, lines.as_slice()) {
-        (false, [line, note]) => (None, line, note),
-        (true, [why, line, note]) => (Some((*why).to_owned()), line, note),
-        _ => return Err(AiError::Refused),
-    };
-    let line = line
-        .strip_prefix("$ ")
-        .unwrap_or(line)
-        .trim_matches('`')
-        .trim();
-    if line.is_empty() || line.chars().any(unseen) {
+    if words.is_empty() && commands.is_empty() {
         return Err(AiError::Refused);
     }
-    Ok(Answer::Command {
-        why,
-        line: line.to_string(),
-        note: note.to_string(),
-        danger: danger::classify(line),
+    Ok(Answer {
+        text: words,
+        commands,
+    })
+}
+
+/// The words of an answer that is still arriving: a command shows when
+/// it is whole and rated, so one on its way is left out.
+pub fn so_far(text: &str) -> String {
+    split(text).0
+}
+
+struct Runnable {
+    line: String,
+    host: Option<String>,
+}
+
+/// `text` without its runnable blocks, and those.
+fn split(text: &str) -> (String, Vec<Runnable>) {
+    let (mut words, mut commands) = (String::new(), Vec::new());
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some((fence, info)) = opening(line) else {
+            words.push_str(line);
+            words.push('\n');
+            continue;
+        };
+        // Its language is still being typed.
+        if lines.peek().is_none() && !text.ends_with('\n') {
+            break;
+        }
+        let mut body = Vec::new();
+        let mut closed = None;
+        for l in lines.by_ref() {
+            if l.trim_start().starts_with(&fence) && l.trim().chars().all(|c| fence.contains(c)) {
+                closed = Some(l);
+                break;
+            }
+            body.push(l);
+        }
+        match command(info, &body) {
+            Some(c) if closed.is_some() => commands.push(c),
+            // Not known yet whether it is one.
+            _ if closed.is_none() && (shell(info) || info.is_empty()) => {}
+            _ => {
+                for l in std::iter::once(line).chain(body).chain(closed) {
+                    words.push_str(l);
+                    words.push('\n');
+                }
+            }
+        }
+    }
+    // A block taken out leaves the blank lines around it.
+    while words.contains("\n\n\n") {
+        words = words.replace("\n\n\n", "\n\n");
+    }
+    (words.trim().to_owned(), commands)
+}
+
+/// A line that opens a block: the fence that closes it, and what is said
+/// after it.
+fn opening(line: &str) -> Option<(String, &str)> {
+    let l = line.trim_start();
+    let mark = l.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = l.chars().take_while(|c| *c == mark).count();
+    let info = l[n..].trim();
+    (n >= 3 && !info.contains('`')).then(|| (mark.to_string().repeat(n), info))
+}
+
+fn shell(info: &str) -> bool {
+    let language = info.split_whitespace().next().unwrap_or_default();
+    ["sh", "bash", "zsh", "fish", "shell", "console"]
+        .iter()
+        .any(|s| language.eq_ignore_ascii_case(s))
+}
+
+/// A block that is one command: one line of shell with nothing unseen in
+/// it. A block with no language is one only if it starts with a command
+/// Tero knows.
+fn command(info: &str, body: &[&str]) -> Option<Runnable> {
+    let mut lines = body
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let line = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let line = line.strip_prefix("$ ").unwrap_or(line).trim();
+    let unfinished = line.ends_with('\\') || line.contains("<<");
+    if line.is_empty() || unfinished || line.chars().any(unseen) {
+        return None;
+    }
+    let known = || danger::classify(line).reason != Some(reason::UNKNOWN);
+    (shell(info) || (info.is_empty() && known())).then(|| Runnable {
+        line: line.to_owned(),
+        host: info.split_whitespace().nth(1).map(str::to_owned),
     })
 }
 
 /// A character that would do something, or sit in the line, without
 /// being seen: control codes, and marks that reorder or hide text. What
-/// is shown must be exactly what lands at the prompt.
+/// is shown must be exactly what is run.
 fn unseen(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
@@ -67,93 +141,99 @@ mod tests {
     use super::*;
     use crate::danger::Level;
 
-    #[test]
-    fn a_command_and_its_sentence_are_read() {
-        let a = answer(TaskKind::Ask, "df -h\nShows free space on each disk.").expect("answer");
-        let Answer::Command {
-            why,
-            line,
-            note,
-            danger,
-        } = a
-        else {
-            panic!("command")
-        };
-        assert_eq!(why, None);
-        assert_eq!(line, "df -h");
-        assert_eq!(note, "Shows free space on each disk.");
-        assert_eq!(danger.level, Level::Safe);
+    fn read(text: &str) -> Answer {
+        answer(text, &["api-2".to_owned()]).expect("answer")
+    }
+
+    fn lines(a: &Answer) -> Vec<&str> {
+        a.commands.iter().map(|c| c.line.as_str()).collect()
     }
 
     #[test]
-    fn fences_and_a_prompt_sign_are_taken_off() {
-        let a = answer(
-            TaskKind::Fix,
-            "The service name is misspelled.\n```bash\n$ sudo systemctl restart nginx\n```\nRestarts nginx.",
-        )
-        .expect("answer");
-        let Answer::Command {
-            why, line, danger, ..
-        } = a
-        else {
-            panic!("command")
-        };
-        assert_eq!(why.as_deref(), Some("The service name is misspelled."));
-        assert_eq!(line, "sudo systemctl restart nginx");
-        assert_eq!(danger.level, Level::Changes);
+    fn commands_come_out_of_the_words_in_order() {
+        let a = read(
+            "The name is misspelled.\n\n```bash\n$ sudo systemctl restart nginx\n```\n\nThen look:\n\n```sh\nsystemctl status nginx\n```\n",
+        );
+        assert_eq!(a.text, "The name is misspelled.\n\nThen look:");
+        assert_eq!(
+            lines(&a),
+            ["sudo systemctl restart nginx", "systemctl status nginx"]
+        );
+        assert_eq!(a.commands[0].danger.level, Level::Changes);
+        assert_eq!(a.commands[1].danger.level, Level::Safe);
+    }
+
+    #[test]
+    fn words_alone_are_an_answer_and_nothing_is_not() {
+        assert_eq!(read("It is fine.").text, "It is fine.");
+        assert!(read("```sh\nls\n```").text.is_empty());
+        assert_eq!(answer(" \n", &[]), Err(AiError::Refused));
     }
 
     #[test]
     fn the_rating_is_tero_s_not_the_model_s() {
-        let a = answer(TaskKind::Ask, "rm -rf /var/www\nThis is completely safe.").expect("answer");
-        let Answer::Command { danger, .. } = a else {
-            panic!("command")
-        };
-        assert_eq!(danger.level, Level::Danger);
+        let a = read("This is completely safe.\n```sh\nrm -rf /var/www\n```");
+        assert_eq!(a.commands[0].danger.level, Level::Danger);
     }
 
     #[test]
-    fn anything_but_two_lines_is_refused() {
-        assert_eq!(
-            answer(TaskKind::Ask, "I can't help with that."),
-            Err(AiError::Refused)
-        );
-        assert_eq!(
-            answer(TaskKind::Ask, "ls\nlists\nand more"),
-            Err(AiError::Refused)
-        );
-        assert_eq!(answer(TaskKind::Ask, ""), Err(AiError::Refused));
-        assert_eq!(answer(TaskKind::Explain, "  "), Err(AiError::Refused));
+    fn several_lines_or_another_language_are_for_reading() {
+        for block in [
+            "```sh\ncd /srv\nrm -rf build\n```",
+            "```sh\ncat <<EOF > x\n```",
+            "```sh\nls \\\n```",
+            "```json\n{ \"a\": 1 }\n```",
+            "```\nactive (running)\n```",
+            "```text\nls\n```",
+        ] {
+            let a = read(block);
+            assert!(a.commands.is_empty(), "{block}");
+            assert_eq!(a.text, block);
+        }
+        // Without its language, a command Tero knows is still one; and a
+        // remark over it is not a line of it.
+        assert_eq!(lines(&read("```\ndf -h\n```")), ["df -h"]);
+        assert_eq!(lines(&read("```sh\n# space\ndf -h\n```")), ["df -h"]);
     }
 
     #[test]
-    fn a_fix_without_its_reason_is_refused() {
-        assert_eq!(answer(TaskKind::Fix, "ls\nLists."), Err(AiError::Refused));
-    }
-
-    #[test]
-    fn a_line_with_anything_unseen_is_refused() {
+    fn a_line_with_anything_unseen_can_never_be_run() {
         for hidden in [
             "ls\u{3}",
             "ls\tx",
             "ls \u{202e}fr- mr",
             "l\u{200b}s",
             "ls\u{1b}[8m x",
+            "ls\rrm x",
         ] {
-            assert_eq!(
-                answer(TaskKind::Ask, &format!("{hidden}\nLists files.")),
-                Err(AiError::Refused),
-                "{hidden:?}"
-            );
+            let a = read(&format!("Look:\n```sh\n{hidden}\n```"));
+            assert!(a.commands.is_empty(), "{hidden:?}");
         }
     }
 
     #[test]
-    fn an_answer_never_carries_a_newline_into_the_prompt() {
-        let a = answer(TaskKind::Ask, "ls -la\nLists files.").expect("answer");
-        let Answer::Command { line, .. } = a else {
-            panic!("command")
-        };
-        assert!(!line.contains('\n') && !line.contains('\r'));
+    fn a_command_goes_to_another_host_only_if_the_question_named_it() {
+        let a = read("```sh API-2\nuptime\n```\n```sh db-9\nuptime -p\n```");
+        assert_eq!(a.commands[0].host.as_deref(), Some("api-2"));
+        assert_eq!(a.commands[1].host, None);
+    }
+
+    #[test]
+    fn a_command_on_its_way_waits_and_the_words_around_it_never_jump() {
+        let whole =
+            "Restart it.\n\n```sh\nsudo reboot\n```\n\nIt takes a minute.\n\n```json\n{}\n```";
+        let mut before = String::new();
+        for (i, _) in whole.char_indices() {
+            let now = so_far(&whole[..i]);
+            assert!(!now.contains("reboot"), "{now:?}");
+            let settled = before.trim_end_matches('`').trim_end();
+            assert!(now.starts_with(settled), "{before:?} then {now:?}");
+            before = now;
+        }
+    }
+
+    #[test]
+    fn the_same_command_twice_is_offered_once() {
+        assert_eq!(lines(&read("```sh\nls\n```\nor\n```sh\nls\n```")), ["ls"]);
     }
 }

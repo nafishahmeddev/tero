@@ -1,39 +1,59 @@
-//! AI: the model, requests to it from a session, and what is done with
-//! an answer. With AI off none of this runs: there is no model, no
-//! request and no clock. An answer goes to the clipboard, or to the
-//! prompt without Return; nothing here can run one.
+//! AI: the model, questions to it from a session, and the commands its
+//! answers suggest. With AI off none of this runs: there is no model, no
+//! request and no clock. A command runs only from a press on Run
+//! ([`Message::Run`]); nothing a model sends makes one.
 use super::{App, Message as AppMessage, Screen};
-use crate::assist::{self, About, Block, Chip, Preview, Sent, Stage, Use, Work};
+use crate::assist::{
+    self, Ask, Chip, Exchange, Hint, KeyRuns, Preview, Run, Sent, StepState, Talk, Use, Work,
+};
 use crate::screen::{ai::ASK_FIELD, settings};
-use crate::session::{self, Session, SessionId};
+use crate::session::{self, Happened, Session, SessionId};
 use iced::Task;
 use iced::widget::operation::focus;
+use iced::widget::text_editor::Action;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tero_ai::audit::{Outcome, Record};
 use tero_ai::provider;
 use tero_ai::{
-    AiError, AiPolicy, Availability, CancelToken, Event, HostFacts, Prepared, Provider,
-    ProviderKind, Source, TaskKind, prepare,
+    AiError, AiPolicy, Availability, CancelToken, Event, HostFacts, Provider, ProviderKind, Source,
+    TaskKind, prepare,
 };
 use tero_core::keychain::ApiKey;
+use tero_core::safe::Lookup;
 use tero_core::settings::AiSettings;
-use tero_ui::tokens;
+use tero_core::shell::Reports;
+use tero_term::{BlockId, Prompt, Ran, Select};
+use tero_ui::{Tone, tokens};
+use uuid::Uuid;
 
 /// How often Settings › AI looks again while the model isn't ready.
 pub const RECHECK: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// Open Ask on the session in front (⌘I, the title bar).
+    /// Ask in the session in front, or stop asking (⌘I, the title bar).
     Ask,
+    /// Ask in this session (`#` at its prompt).
+    AskHere(SessionId),
+    /// Something done to the question being typed.
+    Question(SessionId, OnQuestion),
     /// Explain, or look for a fix in, the selected text.
     Selected(SessionId, TaskKind),
     /// Look for a fix for the command that failed.
     FixFailed(SessionId),
-    DismissFailed(SessionId),
-    /// Something done to a session's block.
-    Block(SessionId, On),
+    /// Something done to an answer.
+    Answer(SessionId, BlockId, OnAnswer),
+    /// Run the command at this place in an answer.
+    Run(SessionId, BlockId, usize),
+    /// The same, once asked about it.
+    RunAnyway(SessionId, BlockId, usize),
+    /// Run every command of an answer in turn.
+    RunAll(SessionId, BlockId),
+    /// ⌘Return: what the newest thing on screen offers.
+    RunKey,
+    /// Tab: the keys go to the next command (`true`), or the one before.
+    Choose(SessionId, bool),
     /// What request `.1` brought.
     Reply(SessionId, u64, Reply),
     /// Time moved, while something AI moves on screen.
@@ -45,18 +65,16 @@ pub enum Message {
     Tested(u64, Result<Duration, AiError>),
     /// Whether this service's key is in the keychain.
     KeyFound(ApiKey, bool),
-    /// A key was saved or removed, or couldn't be.
-    KeyChanged(Result<(), String>),
+    /// A key was saved (`true`) or removed, or couldn't be.
+    KeyChanged(Result<(), String>, bool),
 }
 
 /// What a look at the model was for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Then {
     Show,
-    /// Open Ask if it is ready.
-    Ask(SessionId),
-    /// Keep the preview on this session if it is ready.
-    Preview(SessionId),
+    /// Keep the preview on this answer if it is ready.
+    Preview(SessionId, BlockId),
 }
 
 /// Whether the chosen service's key is saved.
@@ -69,25 +87,50 @@ pub enum KeyState {
     Saved,
 }
 
-/// What can be done to a block.
+/// What can be done to the question being typed.
 #[derive(Debug, Clone)]
-pub enum On {
-    Words(String),
-    Submit,
-    /// Send these words.
-    Pick(&'static str),
-    Field,
-    Stop,
-    Retry,
+pub enum OnQuestion {
+    Edit(Action),
+    NewLine,
+    Ask,
+    /// Give the prompt back.
+    Back,
+    /// An earlier question (`true`), or a later one.
+    Recall(bool),
+    /// `#` again: the sign itself, at the prompt.
+    Sign,
+    /// Take the chip at this place off.
+    TakeOff(usize),
+    /// The host's page, where it is set to never send.
+    EditHost,
+    /// Settings › AI.
+    Settings,
+}
+
+/// What can be done to an answer.
+#[derive(Debug, Clone)]
+pub enum OnAnswer {
+    /// Stop it, don't send it, or close it to one line.
+    Close,
+    /// Open it again.
+    Open,
     /// Send what the preview shows.
     Send,
-    /// Don't: back to the words, or close.
+    Retry,
+    Copy(String),
+    /// This of its text is selected.
+    Picked(Option<String>),
+    /// Ask this after it.
+    Next(&'static str),
+    /// Put a command at the prompt, to change first.
+    Edit(usize),
+    /// Don't run the command that asks.
     Cancel,
-    /// Back to the words that were asked.
-    Edit,
-    Put,
-    Copy,
-    Close,
+    /// Go to what a command printed.
+    Show(usize),
+    /// Look for a fix for a command that failed.
+    Fix(usize),
+    Settings,
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +203,8 @@ fn connection(ai: &AiSettings) -> AiSettings {
     AiSettings {
         enabled: false,
         preview_cloud: true,
+        shell_reports: true,
+        introduced: false,
         ..ai.clone()
     }
 }
@@ -198,15 +243,72 @@ fn replies(
     .flatten()
 }
 
+/// Where a suggested command runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Open(SessionId),
+    /// A saved host with no session open.
+    Closed(Uuid),
+    /// No saved host has that name.
+    Unknown,
+}
+
+/// The session a command suggested in `s` is for: `s` itself, or one on
+/// the saved host it names.
+pub fn target(s: &Session, host: Option<&str>, open: &[Session], safe: Lookup<'_>) -> Target {
+    let Some(name) = host else {
+        return Target::Open(s.id);
+    };
+    let same = |h: &&tero_core::Host| h.label.trim().eq_ignore_ascii_case(name.trim());
+    let Some(h) = safe.hosts.iter().find(same) else {
+        return Target::Unknown;
+    };
+    let live = |s: &&Session| s.host == Some(h.id) && s.is_live();
+    match open.iter().find(live) {
+        Some(on) => Target::Open(on.id),
+        None => Target::Closed(h.id),
+    }
+}
+
+/// Whether `s`'s host asks before every command, so none runs after
+/// another by itself.
+pub fn asks_first(s: &Session, safe: Lookup<'_>) -> bool {
+    s.host
+        .and_then(|h| safe.host(h))
+        .is_some_and(tero_core::Host::asks_before_run)
+}
+
+/// The line `run` runs, of an answer in session `owner`.
+fn owner_line(sessions: &[Session], owner: SessionId, run: Run) -> Option<String> {
+    let s = sessions.iter().find(|s| s.id == owner)?;
+    let step = s.ai.exchange(run.block)?.steps().get(run.step)?;
+    Some(step.command.line.clone())
+}
+
+/// The answers of `t` that only show what would be sent.
+fn previews(t: &Talk) -> impl Iterator<Item = BlockId> + '_ {
+    t.said.iter().filter(|e| e.previewing()).map(|e| e.block)
+}
+
+/// Every block `t` has in its terminal.
+fn blocks_of(t: &Talk) -> impl Iterator<Item = BlockId> + '_ {
+    let marks = |e: &Exchange| {
+        let placed = e.steps().iter().filter_map(|s| Some(s.place?.1));
+        placed.collect::<Vec<_>>()
+    };
+    t.said
+        .iter()
+        .flat_map(move |e| std::iter::once(e.block).chain(marks(e)))
+        .chain(t.ask.as_ref().map(|a| a.block))
+        .chain(t.hint.as_ref().map(|h| h.block))
+}
+
 /// How long `model` takes to its first word.
 async fn time_to_first_word(model: Arc<dyn Provider>) -> Result<Duration, AiError> {
     use iced::futures::StreamExt;
     let words = prepare("print the current folder", Source::Line, AiPolicy::Allow)
         .map_err(|_| AiError::Other)?;
-    let task = tero_ai::Task::Ask {
-        words,
-        host: HostFacts::default(),
-    };
+    let task = tero_ai::Task::new(TaskKind::Ask, words, HostFacts::default());
     let start = Instant::now();
     let mut events = tero_ai::run(model, task, CancelToken::new());
     while let Some(event) = events.next().await {
@@ -238,11 +340,11 @@ impl App {
             // What was agreed to, or is shown as going to the one
             // before, says nothing of this one.
             for s in &mut self.sessions {
-                if let Some(b) = &mut s.ai {
-                    b.agreed = false;
-                    if b.previewing() && !b.take_back() {
-                        s.ai = None;
-                    }
+                s.ai.another_model();
+                let shown: Vec<BlockId> = previews(&s.ai).collect();
+                for b in shown {
+                    s.ai.take(b);
+                    s.terminal.remove_block(b);
                 }
             }
         }
@@ -250,8 +352,25 @@ impl App {
         for (s, used) in self.sessions.iter_mut().zip(uses) {
             s.terminal.watch(used == Use::Allowed);
             if used != Use::Allowed {
-                s.ai = None;
+                let gone = std::mem::take(&mut s.ai);
+                for b in blocks_of(&gone) {
+                    s.terminal.remove_block(b);
+                }
             }
+        }
+    }
+
+    /// How the shell of a session on `host` is started.
+    pub(super) fn reports(&self, host: Option<Uuid>) -> Reports {
+        let ai = &self.settings.ai;
+        let plain = host
+            .and_then(|h| self.lookup().host(h))
+            .is_some_and(|h| h.plain_shell);
+        let used = assist::allowed(ai.enabled, host, self.lookup()) == Use::Allowed;
+        if used && ai.shell_reports && !plain {
+            Reports::Commands
+        } else {
+            Reports::Nothing
         }
     }
 
@@ -301,36 +420,53 @@ impl App {
     /// What a look at the model found.
     fn checked(&mut self, a: Availability, then: Then) -> Task<AppMessage> {
         self.ai.status = Some(a);
-        let ready = a == Availability::Ready;
-        match then {
-            Then::Show => Task::none(),
-            Then::Ask(id) if ready => self.open_ask(id),
-            Then::Ask(_) => self.show_ai_settings(),
-            Then::Preview(id) => {
-                let shown = self
-                    .session_mut(id)
-                    .and_then(|s| s.ai.as_ref())
-                    .is_some_and(Block::previewing);
-                if ready || !shown {
-                    return Task::none();
-                }
-                self.close_block(id);
-                self.show_ai_settings()
+        if a == Availability::Ready {
+            let all: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
+            for id in all {
+                self.introduce(id);
             }
+            return Task::none();
         }
+        match then {
+            // Nothing can be sent: the answer says why, in its place.
+            Then::Preview(id, block) => {
+                if let Some(e) = self.exchange_mut(id, block).filter(|e| e.previewing()) {
+                    e.stage = assist::Stage::Failed(AiError::Unavailable);
+                }
+            }
+            Then::Show => {}
+        }
+        Task::none()
     }
 
     pub(super) fn on_ai(&mut self, msg: Message) -> Task<AppMessage> {
         match msg {
             Message::Ask => return self.ask(),
+            Message::AskHere(id) => return self.open_ask(id, ""),
+            Message::Question(id, on) => return self.on_question(id, on),
             Message::Selected(id, kind) => return self.about_selection(id, kind),
             Message::FixFailed(id) => return self.fix_failed(id),
-            Message::DismissFailed(id) => {
-                if let Some(s) = self.session_mut(id) {
-                    s.terminal.dismiss_failed();
+            Message::Answer(id, block, on) => return self.on_answer(id, block, on),
+            Message::Run(id, block, step) => return self.run_step(id, block, step, false, false),
+            Message::RunAnyway(id, block, step) => {
+                return self.run_step(id, block, step, true, false);
+            }
+            Message::RunAll(id, block) => {
+                let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+                    return Task::none();
+                };
+                if s.ai.exchange(block).is_some_and(Exchange::can_run_all)
+                    && !asks_first(s, self.lookup())
+                {
+                    return self.run_step(id, block, 0, false, true);
                 }
             }
-            Message::Block(id, on) => return self.on_block(id, on),
+            Message::RunKey => return self.run_key(),
+            Message::Choose(id, forward) => {
+                if let Some(s) = self.session_mut(id) {
+                    s.ai.choose(forward);
+                }
+            }
             Message::Reply(id, run, reply) => return self.on_reply(id, run, reply),
             Message::Frame => self.ai.t = self.ai.born.elapsed().as_secs_f32(),
             Message::Check => {
@@ -357,99 +493,368 @@ impl App {
                     };
                 }
             }
-            Message::KeyChanged(result) => {
+            Message::KeyChanged(result, saved) => {
                 // Read anew, whatever became of it.
                 self.ai.forget();
+                let try_it = saved && result.is_ok();
                 self.on_keychain_done(result);
-                return self.on_ai(Message::Check);
+                let check = self.on_ai(Message::Check);
+                // A key is tried at once, so a wrong one is known here.
+                let test = if try_it {
+                    self.on_ai_setting(settings::AiAction::Test)
+                } else {
+                    Task::none()
+                };
+                return Task::batch([check, test]);
             }
         }
         Task::none()
     }
 
-    /// ⌘I: Ask on the session in front; again, and it closes.
+    // ---- Asking ------------------------------------------------------
+
+    /// ⌘I: ask in the session in front; again, and its prompt is back.
     fn ask(&mut self) -> Task<AppMessage> {
         let Some(s) = self
             .active_session()
             .filter(|s| self.screen == Screen::Sessions && s.is_live())
-            .filter(|s| self.ai_use(s) == Use::Allowed)
         else {
             return Task::none();
         };
-        let id = s.id;
-        if let Some(b) = s.ai.as_ref().filter(|b| b.kind() == TaskKind::Ask) {
-            if b.keyboard {
-                self.close_block(id);
-                return Task::none();
-            }
-            return self.on_block(id, On::Field);
+        let (id, open, full) = (s.id, s.ai.asking(), s.terminal.full_screen());
+        if open {
+            self.close_ask(id);
+            return Task::none();
         }
-        // A model known not to be ready is looked at again first; any
-        // other opens at once, so the next key typed is already the
-        // field's.
-        match self.ai.status {
-            Some(Availability::Unavailable(_)) => self.check_model(Then::Ask(id)),
-            _ => {
-                let look = self.check_model(Then::Show);
-                Task::batch([self.open_ask(id), look])
+        if full {
+            self.toast(
+                Tone::Neutral,
+                "A program has the whole screen",
+                "Close it to ask about this session.",
+            );
+            return Task::none();
+        }
+        self.open_ask(id, "")
+    }
+
+    /// Take a question in session `id`, starting from `words`, in place
+    /// of its prompt, or under what is typed or runs there.
+    fn open_ask(&mut self, id: SessionId, words: &str) -> Task<AppMessage> {
+        let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+            return Task::none();
+        };
+        let used = self.ai_use(s);
+        if used == Use::Off || !s.is_live() || s.terminal.full_screen() {
+            return Task::none();
+        }
+        let facts = self.facts(s);
+        let host = [Some(facts.label), facts.os, facts.shell];
+        let host = host.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let chips = if used == Use::Allowed {
+            Chip::all(
+                s.terminal.folder(),
+                s.ai.since(s.terminal.ran()),
+                s.terminal.selection_text(),
+                s.ai.last_question(),
+            )
+        } else {
+            Vec::new()
+        };
+        // One question is typed at a time, so the keyboard is never in
+        // doubt.
+        let others: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
+        for other in others {
+            self.close_ask(other);
+        }
+        let _ = self.on_session(id, session::Message::Find(session::Find::Close));
+        // Who asks knows how.
+        self.introduced();
+        if self
+            .session_mut(id)
+            .is_some_and(|s| s.ai.hint.as_ref().is_some_and(|h| h.failed.is_none()))
+        {
+            self.take_hint(id);
+        }
+        let block = self.id();
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        s.ai.unask();
+        let at_prompt = s.terminal.prompt() == Prompt::Empty;
+        if at_prompt {
+            s.terminal.place_on_prompt(block);
+            s.terminal.veil_prompt(true);
+        } else {
+            s.terminal.place_at_end(block);
+        }
+        s.terminal.scroll_to_bottom();
+        let mut ask = Ask::new(block, at_prompt, host, chips);
+        if !words.is_empty() {
+            ask.fill(words);
+        }
+        s.ai.ask = Some(ask);
+        Task::batch([focus(ASK_FIELD), self.check_model(Then::Show)])
+    }
+
+    /// Give session `id` its prompt back, if a question has its place.
+    pub(super) fn close_ask(&mut self, id: SessionId) -> Option<Ask> {
+        let s = self.session_mut(id)?;
+        let ask = s.ai.ask.take()?;
+        s.terminal.veil_prompt(false);
+        s.terminal.remove_block(ask.block);
+        Some(ask)
+    }
+
+    /// A press in the terminal while a question is typed: it is for the
+    /// text above, so the field keeps the keyboard. With nothing typed
+    /// yet the prompt comes back.
+    pub(super) fn keep_asking(&mut self, id: SessionId) -> Task<AppMessage> {
+        let empty = self
+            .session_mut(id)
+            .and_then(|s| s.ai.ask.as_ref())
+            .map(|a| a.text().is_empty());
+        match empty {
+            Some(true) => {
+                self.close_ask(id);
+                Task::none()
             }
+            Some(false) => focus(ASK_FIELD),
+            None => Task::none(),
         }
     }
 
-    fn open_ask(&mut self, id: SessionId) -> Task<AppMessage> {
-        self.open_block(id, Block::ask());
+    fn on_question(&mut self, id: SessionId, on: OnQuestion) -> Task<AppMessage> {
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        let Some(ask) = &mut s.ai.ask else {
+            return Task::none();
+        };
+        match on {
+            OnQuestion::Edit(action) => {
+                ask.words.perform(action);
+                return Task::none();
+            }
+            OnQuestion::NewLine => ask
+                .words
+                .perform(Action::Edit(iced::widget::text_editor::Edit::Enter)),
+            OnQuestion::TakeOff(i) => {
+                if i < ask.chips.len() {
+                    ask.chips.remove(i);
+                }
+            }
+            OnQuestion::Recall(up) => s.ai.recall(up),
+            OnQuestion::Ask => return self.submit_question(id),
+            OnQuestion::Back => {
+                self.close_ask(id);
+                return Task::none();
+            }
+            OnQuestion::Sign => {
+                self.close_ask(id);
+                return self.on_session(id, session::Message::Input(b"#".to_vec()));
+            }
+            OnQuestion::EditHost => {
+                let host = s.host;
+                self.close_ask(id);
+                return match host {
+                    Some(h) => self.update(AppMessage::EditHost(h)),
+                    None => Task::none(),
+                };
+            }
+            OnQuestion::Settings => return self.show_ai_settings(),
+        }
         focus(ASK_FIELD)
     }
 
-    /// Dock `block` under session `id`, in place of the find bar or the
-    /// block there. One Ask field shows at a time, so the keyboard is
-    /// never in doubt.
-    fn open_block(&mut self, id: SessionId, block: Block) {
-        let _ = self.on_session(id, session::Message::Find(session::Find::Close));
-        self.close_block(id);
-        if block.has_field() {
-            for s in &mut self.sessions {
-                if s.ai.as_ref().is_some_and(Block::has_field) {
-                    s.ai = None;
+    /// Return in the question's field: it becomes an answer in its place.
+    fn submit_question(&mut self, id: SessionId) -> Task<AppMessage> {
+        if matches!(self.ai.status, Some(Availability::Unavailable(_))) {
+            return Task::none();
+        }
+        let Some(s) = self.asking_session(id) else {
+            return Task::none();
+        };
+        let Some(ask) = &s.ai.ask else {
+            return Task::none();
+        };
+        let words = ask.text();
+        let mut facts = self.facts(s);
+        facts.named = self.named(&words, s.host);
+        let Some(task) = s.ai.task(&words, &ask.chips, facts) else {
+            return Task::none();
+        };
+        let block = self.id();
+        self.close_ask(id);
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        s.ai.remember(&words);
+        if task.selection.is_none() || !s.terminal.place_under_selection(block) {
+            s.terminal.place_at_prompt(block);
+        }
+        self.say(id, block, words, task)
+    }
+
+    /// Saved hosts but `own` whose labels `words` names.
+    pub(super) fn named(&self, words: &str, own: Option<Uuid>) -> Vec<String> {
+        let said = |label: &str| {
+            let label = label.trim().to_lowercase();
+            let inner = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+            !label.is_empty()
+                && words.to_lowercase().match_indices(&label).any(|(at, _)| {
+                    let words = words.to_lowercase();
+                    let before = words[..at].chars().next_back();
+                    let mut after = words[at + label.len()..].chars();
+                    let next = after.next();
+                    // "web-1." ends a sentence; "web-1.old" is another name.
+                    let goes_on = next
+                        .is_some_and(|c| inner(c) && (c != '.' || after.next().is_some_and(inner)));
+                    !before.is_some_and(inner) && !goes_on
+                })
+        };
+        let safe = self.lookup();
+        safe.hosts
+            .iter()
+            .filter(|h| Some(h.id) != own && said(&h.label))
+            .map(|h| h.label.clone())
+            .collect()
+    }
+
+    // ---- Answers -----------------------------------------------------
+
+    /// Put `question` to the model, its answer going to `block`, which is
+    /// placed already.
+    fn say(
+        &mut self,
+        id: SessionId,
+        block: BlockId,
+        question: String,
+        task: tero_ai::Task,
+    ) -> Task<AppMessage> {
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        let last = s.terminal.ran().next_back().map_or(0, |r| r.number);
+        s.ai.say(Exchange::new(block, question, task, last));
+        s.terminal.reveal(block);
+        let Session { ai, terminal, .. } = s;
+        ai.forget(|b| terminal.has_block(b));
+        self.submit(id, block)
+    }
+
+    fn exchange_mut(&mut self, id: SessionId, block: BlockId) -> Option<&mut Exchange> {
+        self.session_mut(id)?.ai.exchange_mut(block)
+    }
+
+    /// Send a question (again), or show first what it would send.
+    fn submit(&mut self, id: SessionId, block: BlockId) -> Task<AppMessage> {
+        let Some(s) = self.asking_session(id) else {
+            return Task::none();
+        };
+        let Some(e) = s.ai.exchange(block).filter(|e| e.work().is_none()) else {
+            return Task::none();
+        };
+        let ai = &self.settings.ai;
+        let task = (*e.task).clone().fit(ai.provider.room());
+        if ai.previews() && s.ai.must_show(&task) {
+            let to = assist::goes_to(ai).unwrap_or_else(|| assist::source(ai));
+            let source = assist::source(ai);
+            if let Some(e) = self.exchange_mut(id, block) {
+                e.preview(Preview::of(&task, &to));
+                e.source = source;
+            }
+            return self.check_model(Then::Preview(id, block));
+        }
+        let source = assist::source(ai);
+        let Some((work, replies)) = self.send(id, task) else {
+            return Task::none();
+        };
+        if let Some(e) = self.exchange_mut(id, block) {
+            e.start(work, source);
+        }
+        replies
+    }
+
+    /// Take an answer away. Words that were typed go back to the prompt.
+    fn take_back(&mut self, id: SessionId, e: Exchange) -> Task<AppMessage> {
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        s.terminal.remove_block(e.block);
+        if e.task.kind == TaskKind::Ask && s.is_live() && s.terminal.prompt() == Prompt::Empty {
+            self.open_ask(id, &e.question)
+        } else {
+            Task::none()
+        }
+    }
+
+    fn close_answer(&mut self, id: SessionId, block: BlockId) -> Task<AppMessage> {
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        if let Some((sent, gone)) = s.ai.stop(block) {
+            self.record(id, sent, Outcome::Cancelled);
+            return match gone {
+                Some(e) => self.take_back(id, e),
+                None => Task::none(),
+            };
+        }
+        let goes =
+            s.ai.exchange(block)
+                .is_some_and(|e| matches!(e.stage, assist::Stage::Preview { .. }));
+        if goes && let Some(e) = s.ai.take(block) {
+            return self.take_back(id, e);
+        }
+        s.ai.unask();
+        if s.ai.open == Some(block) {
+            s.ai.open = None;
+            s.ai.held = false;
+        }
+        Task::none()
+    }
+
+    /// Esc while it means the open answer: one thing at a time.
+    pub(super) fn escape(&mut self, id: SessionId) -> Task<AppMessage> {
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        if s.ai.unask() || s.ai.run_no_more() {
+            return Task::none();
+        }
+        match s.ai.open {
+            Some(block) => self.close_answer(id, block),
+            None => {
+                s.ai.held = false;
+                Task::none()
+            }
+        }
+    }
+
+    /// Session `id` ended or is closed: what was on its way will not
+    /// come, and what was to run in it won't.
+    pub(super) fn session_gone_ai(&mut self, id: SessionId) {
+        self.close_ask(id);
+        let out: Vec<BlockId> = self
+            .session_mut(id)
+            .map(|s| {
+                let out = s.ai.said.iter().filter(|e| e.work().is_some());
+                out.map(|e| e.block).collect()
+            })
+            .unwrap_or_default();
+        for block in out {
+            let stopped = self.session_mut(id).and_then(|s| s.ai.stop(block));
+            if let Some((sent, gone)) = stopped {
+                self.record(id, sent, Outcome::Cancelled);
+                if let (Some(_), Some(s)) = (gone, self.session_mut(id)) {
+                    s.terminal.remove_block(block);
                 }
             }
         }
-        if let Some(s) = self.session_mut(id) {
-            s.ai = Some(block);
+        for s in &mut self.sessions {
+            if s.ai.run.is_some_and(|r| r.on == id) {
+                s.ai.run_lost();
+            }
         }
-    }
-
-    /// Close session `id`'s block, stopping the model if it was working.
-    pub(super) fn close_block(&mut self, id: SessionId) {
-        let Some(b) = self.session_mut(id).and_then(|s| s.ai.take()) else {
-            return;
-        };
-        if let Some(w) = b.work() {
-            self.record(id, w.sent, Outcome::Cancelled);
-        }
-    }
-
-    /// Session `id` ended: a request of its that was out is over.
-    pub(super) fn session_ended_ai(&mut self, id: SessionId) {
-        let sent = self
-            .session_mut(id)
-            .and_then(|s| s.ai.as_ref())
-            .and_then(Block::work)
-            .map(|w| w.sent);
-        if let Some(sent) = sent {
-            self.record(id, sent, Outcome::Cancelled);
-        }
-    }
-
-    /// Esc on session `id`'s block: stop the model, don't send what is
-    /// shown, or else close it.
-    pub(super) fn escape_block(&mut self, id: SessionId) -> Task<AppMessage> {
-        let on = match self.session_mut(id).and_then(|s| s.ai.as_ref()) {
-            Some(b) if b.work().is_some() => On::Stop,
-            Some(b) if b.previewing() => On::Cancel,
-            _ => On::Close,
-        };
-        self.on_block(id, on)
     }
 
     /// What Tero knows of the system behind a session. Nothing is
@@ -464,6 +869,7 @@ impl App {
                     .and_then(|h| h.os)
                     .map(|os| crate::screen::os_name(os).to_owned()),
                 shell: None,
+                named: Vec::new(),
             },
             None => HostFacts {
                 label: "this computer".to_owned(),
@@ -476,6 +882,7 @@ impl App {
                 shell: std::env::var("SHELL")
                     .ok()
                     .and_then(|s| s.rsplit('/').next().map(str::to_owned)),
+                named: Vec::new(),
             },
         }
     }
@@ -500,6 +907,7 @@ impl App {
             .filter(|s| self.ai_use(s) == Use::Allowed)
     }
 
+    /// Explain the selected lines, or look for a fix in them.
     fn about_selection(&mut self, id: SessionId, kind: TaskKind) -> Task<AppMessage> {
         let Some(s) = self.asking_session(id) else {
             return Task::none();
@@ -507,276 +915,471 @@ impl App {
         let Some(text) = s.terminal.selection_text() else {
             return Task::none();
         };
-        let source = match kind {
-            TaskKind::Fix => Source::Output,
-            _ => Source::Selection,
+        let lines = tero_ui::format::count(text.trim_end().lines().count(), "line");
+        let question = match kind {
+            TaskKind::Fix => format!("What is wrong in {lines}, and the fix?"),
+            TaskKind::Explain | TaskKind::Ask => format!("Explain {lines}"),
         };
-        let Ok(text_sent) = prepare(&text, source, AiPolicy::Allow) else {
+        let chips = Chip::all(s.terminal.folder(), Vec::new(), Some(text), None);
+        let Some(mut task) = s.ai.task(&question, &chips, self.facts(s)) else {
             return Task::none();
         };
-        let host = self.facts(s);
-        let lines = text.trim_end().lines().count();
-        let chip = Chip::Selected(format!(
-            "{} of output",
-            tero_ui::format::count(lines, "line")
-        ));
-        let cut = text_sent.cut_note(source);
-        let task = match kind {
-            TaskKind::Fix => tero_ai::Task::Fix {
-                command: None,
-                output: text_sent,
-                exit: None,
-                host,
-            },
-            _ => tero_ai::Task::Explain {
-                text: text_sent,
-                host,
-            },
-        };
-        self.open_about(id, chip, cut, task)
+        task.kind = kind;
+        let block = self.id();
+        self.close_ask(id);
+        let placed = self
+            .session_mut(id)
+            .is_some_and(|s| s.terminal.place_under_selection(block));
+        if !placed {
+            return Task::none();
+        }
+        self.say(id, block, question, task)
     }
 
+    /// Look for a fix for the command that failed, in place of the line
+    /// that offered it.
     fn fix_failed(&mut self, id: SessionId) -> Task<AppMessage> {
+        if self.asking_session(id).is_none() {
+            return Task::none();
+        }
+        let hint = self.session_mut(id).and_then(|s| s.ai.hint.take());
+        match hint {
+            Some(Hint {
+                block,
+                failed: Some(ran),
+            }) => self.fix(id, block, ran, false),
+            other => {
+                if let Some(s) = self.session_mut(id) {
+                    s.ai.hint = other;
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Look for a fix for `ran`, answering in `block`. `goes_on`: it was
+    /// suggested by the answer before.
+    fn fix(&mut self, id: SessionId, block: BlockId, ran: Ran, goes_on: bool) -> Task<AppMessage> {
         let Some(s) = self.asking_session(id) else {
             return Task::none();
         };
-        let Some(f) = s.terminal.failed() else {
+        let question = "Why did this fail?".to_owned();
+        let earlier = s.ai.last_question().filter(|_| goes_on);
+        let chips = Chip::all(s.terminal.folder(), vec![ran], None, earlier);
+        let Some(mut task) = s.ai.task(&question, &chips, self.facts(s)) else {
             return Task::none();
         };
-        let raw = String::from_utf8_lossy(&f.output);
-        let Ok(output) = prepare(&raw, Source::Output, AiPolicy::Allow) else {
-            return Task::none();
-        };
-        let command: Option<Prepared> = f
-            .command
-            .as_deref()
-            .and_then(|c| prepare(c, Source::Line, AiPolicy::Allow).ok());
-        let chip = match &f.command {
-            Some(c) => Chip::Command(c.lines().next().unwrap_or_default().to_owned()),
-            None => Chip::Selected(format!("Exit {}", f.exit)),
-        };
-        let cut = output.cut_note(Source::Output);
-        let task = tero_ai::Task::Fix {
-            command,
-            output,
-            exit: Some(f.exit),
-            host: self.facts(s),
-        };
-        self.open_about(id, chip, cut, task)
+        task.kind = TaskKind::Fix;
+        self.close_ask(id);
+        self.say(id, block, question, task)
     }
 
-    fn open_about(
-        &mut self,
-        id: SessionId,
-        chip: Chip,
-        cut: Option<String>,
-        task: tero_ai::Task,
-    ) -> Task<AppMessage> {
-        self.open_block(id, Block::about(chip, cut, task));
-        self.submit(id)
-    }
-
-    fn on_block(&mut self, id: SessionId, on: On) -> Task<AppMessage> {
-        let Some(b) = self.session_mut(id).and_then(|s| s.ai.as_mut()) else {
+    fn on_answer(&mut self, id: SessionId, block: BlockId, on: OnAnswer) -> Task<AppMessage> {
+        let Some(s) = self.session_mut(id) else {
             return Task::none();
         };
         match on {
-            On::Words(w) => {
-                if let About::Ask { words } = &mut b.about {
-                    *words = w;
+            OnAnswer::Close => return self.close_answer(id, block),
+            OnAnswer::Open => {
+                s.ai.open = Some(block);
+                s.ai.held = true;
+            }
+            OnAnswer::Send => {
+                let Some(e) = s.ai.exchange(block).filter(|e| e.previewing()) else {
+                    return Task::none();
+                };
+                let task = (*e.task).clone();
+                s.ai.agree(&task);
+                return self.submit(id, block);
+            }
+            OnAnswer::Retry => return self.submit(id, block),
+            OnAnswer::Copy(text) => return self.copy(text, "It is on the clipboard."),
+            OnAnswer::Picked(text) => {
+                if text.is_some() {
+                    s.terminal.select(Select::Clear);
+                }
+                s.ai.picked = text.clone().map(|t| (block, t));
+                if let Some(text) = text.filter(|_| self.settings.terminal.copy_on_select) {
+                    return iced::clipboard::write(text);
                 }
             }
-            On::Pick(w) => {
-                if let About::Ask { words } = &mut b.about {
-                    *words = w.to_owned();
+            OnAnswer::Next(question) => {
+                let Some(s) = self.asking_session(id) else {
+                    return Task::none();
+                };
+                let ran = s.ai.since(s.terminal.ran());
+                let chips = Chip::all(s.terminal.folder(), ran, None, s.ai.last_question());
+                let Some(task) = s.ai.task(question, &chips, self.facts(s)) else {
+                    return Task::none();
+                };
+                let block = self.id();
+                if let Some(s) = self.session_mut(id) {
+                    s.terminal.place_at_prompt(block);
                 }
-                return self.submit(id);
+                return self.say(id, block, question.to_owned(), task);
             }
-            On::Submit | On::Retry => return self.submit(id),
-            On::Send => {
-                if b.previewing() {
-                    b.agreed = true;
-                    return self.submit(id);
-                }
+            OnAnswer::Edit(step) => return self.edit_step(id, block, step),
+            OnAnswer::Cancel => {
+                s.ai.unask();
             }
-            On::Cancel => {
-                if b.take_back() {
-                    b.keyboard = true;
-                    return focus(ASK_FIELD);
-                }
-                self.close_block(id);
-            }
-            On::Field => {
-                b.keyboard = true;
-                if b.has_field() {
-                    return focus(ASK_FIELD);
-                }
-            }
-            On::Stop => {
-                let sent = b.work().map(|w| w.sent);
-                let stays = b.stop();
-                let field = b.has_field();
-                if let Some(sent) = sent {
-                    self.record(id, sent, Outcome::Cancelled);
-                }
-                if !stays {
-                    if let Some(s) = self.session_mut(id) {
-                        s.ai = None;
+            OnAnswer::Show(step) => {
+                let place =
+                    s.ai.exchange(block)
+                        .and_then(|e| e.steps().get(step))
+                        .and_then(|s| s.place);
+                if let Some((on, mark)) = place {
+                    self.bring(on);
+                    if let Some(s) = self.session_mut(on) {
+                        s.terminal.reveal(mark);
                     }
-                } else if field {
-                    return focus(ASK_FIELD);
                 }
             }
-            On::Edit => {
-                b.stage = Stage::Typing;
-                b.keyboard = true;
-                return focus(ASK_FIELD);
-            }
-            On::Copy => {
-                if let Some(text) = b.copied().map(str::to_owned) {
-                    return self.copy(text, "The answer is on the clipboard.");
-                }
-            }
-            On::Put => self.put_at_prompt(id),
-            On::Close => self.close_block(id),
+            OnAnswer::Fix(step) => return self.fix_step(id, block, step),
+            OnAnswer::Settings => return self.show_ai_settings(),
         }
         Task::none()
     }
 
-    /// Send a block's request (again), or show first what it would send.
-    fn submit(&mut self, id: SessionId) -> Task<AppMessage> {
-        let Some(s) = self.asking_session(id) else {
-            return Task::none();
-        };
-        let Some(b) = s.ai.as_ref().filter(|b| b.work().is_none()) else {
-            return Task::none();
-        };
-        let task = match &b.about {
-            About::Ask { words } => match prepare(words, Source::Line, AiPolicy::Allow) {
-                Ok(words) => tero_ai::Task::Ask {
-                    words,
-                    host: self.facts(s),
-                },
-                Err(_) => return Task::none(),
-            },
-            About::Output { task, .. } => (**task).clone(),
-        };
-        let ai = &self.settings.ai;
-        if ai.previews() && !b.agreed {
-            let to = assist::goes_to(ai).unwrap_or_else(|| assist::source(ai));
-            let sends = Preview::of(&task, &to);
-            if let Some(b) = self.session_mut(id).and_then(|s| s.ai.as_mut()) {
-                b.preview(sends);
+    /// Bring session `id` to the front.
+    fn bring(&mut self, id: SessionId) {
+        if let Some(tab) = self.tabs.of_session(id).map(|w| w.id) {
+            self.tabs.select(tab);
+            if let Some(w) = self.tabs.get_mut(tab) {
+                w.focus_session(id);
             }
-            return self.check_model(Then::Preview(id));
+            self.screen = Screen::Sessions;
         }
-        let source = assist::source(ai);
-        let Some((work, replies)) = self.send(id, task) else {
-            return Task::none();
-        };
-        if let Some(b) = self.session_mut(id).and_then(|s| s.ai.as_mut()) {
-            b.source = source;
-            b.start(work);
-        }
-        replies
     }
 
-    /// Type the suggested command at its session's prompt, without
-    /// Return, and give the terminal the keyboard. Only this session's:
-    /// a broadcast doesn't carry it.
-    fn put_at_prompt(&mut self, id: SessionId) {
+    /// Look for a fix for a suggested command that failed, where it ran.
+    fn fix_step(&mut self, id: SessionId, block: BlockId, step: usize) -> Task<AppMessage> {
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        let Some(step) = s.ai.exchange(block).and_then(|e| e.steps().get(step)) else {
+            return Task::none();
+        };
+        let StepState::Failed { ran: Some(ran), .. } = &step.state else {
+            return Task::none();
+        };
+        let (ran, on) = (ran.clone(), step.place.map_or(id, |p| p.0));
+        let block = self.id();
+        match self.session_mut(on) {
+            Some(s) if s.is_live() => {
+                s.terminal.place_at_prompt(block);
+                self.bring(on);
+                self.fix(on, block, ran, on == id)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Type a suggested command at its session's prompt, without Return.
+    /// Only there: a broadcast doesn't carry it.
+    fn edit_step(&mut self, id: SessionId, block: BlockId, step: usize) -> Task<AppMessage> {
+        let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+            return Task::none();
+        };
+        let Some(command) = s.ai.exchange(block).and_then(|e| e.steps().get(step)) else {
+            return Task::none();
+        };
+        let typed = assist::at_prompt(&command.command.line);
+        let Target::Open(on) = self.target(s, command.command.host.as_deref()) else {
+            return Task::none();
+        };
+        self.close_ask(on);
+        self.bring(on);
+        if let Some(s) = self.session_mut(on)
+            && s.is_live()
+            && !s.terminal.full_screen()
+        {
+            let _ = s.apply(session::Message::Input(typed));
+        }
+        Task::none()
+    }
+
+    // ---- Running -----------------------------------------------------
+
+    /// Where a command suggested in `s` runs: there, or on the saved host
+    /// it names.
+    fn target(&self, s: &Session, host: Option<&str>) -> Target {
+        target(s, host, &self.sessions, self.lookup())
+    }
+
+    /// Run was pressed on a command. What can't be undone is asked about
+    /// first, in its place, unless that was just answered (`sure`).
+    fn run_step(
+        &mut self,
+        id: SessionId,
+        block: BlockId,
+        step: usize,
+        sure: bool,
+        all: bool,
+    ) -> Task<AppMessage> {
+        let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+            return Task::none();
+        };
+        let Some(it) = s.ai.exchange(block).and_then(|e| e.steps().get(step)) else {
+            return Task::none();
+        };
+        let can = match it.state {
+            StepState::Ready => true,
+            StepState::Confirm(_) => sure,
+            _ => false,
+        };
+        if !can || s.ai.run.is_some() {
+            return Task::none();
+        }
+        let target = self.target(s, it.command.host.as_deref());
+        let (name, host) = match target {
+            Target::Open(on) => {
+                let Some(t) = self.sessions.iter().find(|s| s.id == on) else {
+                    return Task::none();
+                };
+                if assist::blocked(t).is_some() {
+                    return Task::none();
+                }
+                (t.name(&self.sessions), t.host)
+            }
+            Target::Closed(host) => {
+                let Some(h) = self.lookup().host(host) else {
+                    return Task::none();
+                };
+                (h.label.clone(), Some(host))
+            }
+            Target::Unknown => return Task::none(),
+        };
+        let asks = host
+            .and_then(|h| self.lookup().host(h))
+            .is_some_and(tero_core::Host::asks_before_run);
+        let asked = assist::question(&it.command, &name, asks).filter(|_| !sure);
+        if let Some(words) = asked {
+            if let Some(s) = self.session_mut(id) {
+                s.ai.unask();
+                s.ai.held = true;
+                if let Some(it) = s.ai.exchange_mut(block).and_then(|e| e.step_mut(step)) {
+                    it.state = StepState::Confirm(words);
+                }
+            }
+            return Task::none();
+        }
+        let (on, opening) = match target {
+            Target::Open(on) => (on, Task::none()),
+            Target::Closed(host) => {
+                let opening = self.connect(host);
+                match self.active_id() {
+                    Some(on) => (on, opening),
+                    None => return Task::none(),
+                }
+            }
+            Target::Unknown => return Task::none(),
+        };
+        if let Some(s) = self.session_mut(id) {
+            s.ai.run = Some(Run {
+                block,
+                step,
+                on,
+                all,
+                since: None,
+            });
+            s.ai.set_run(StepState::Waiting);
+        }
+        self.advance(on);
+        opening
+    }
+
+    /// ⌘Return.
+    fn run_key(&mut self) -> Task<AppMessage> {
+        let Some(s) = self
+            .active_session()
+            .filter(|_| self.screen == Screen::Sessions && self.session_cx().keyboard)
+        else {
+            return Task::none();
+        };
+        let id = s.id;
+        match s.ai.key_runs() {
+            Some(KeyRuns::Step(block, step)) => self.run_step(id, block, step, false, false),
+            Some(KeyRuns::FixStep(block, step)) => self.fix_step(id, block, step),
+            Some(KeyRuns::FixHint) => self.fix_failed(id),
+            None => Task::none(),
+        }
+    }
+
+    /// Start what waits for session `on`'s prompt, if that is free.
+    fn advance(&mut self, on: SessionId) {
+        let waits = |s: &&Session| s.ai.run.is_some_and(|r| r.on == on && r.since.is_none());
+        let Some(owner) = self.sessions.iter().find(waits) else {
+            return;
+        };
+        let (owner, Some(run)) = (owner.id, owner.ai.run) else {
+            return;
+        };
+        let line = owner_line(&self.sessions, owner, run);
+        let free = self
+            .sessions
+            .iter()
+            .any(|s| s.id == on && assist::blocked(s).is_none());
+        let Some(line) = line.filter(|_| free) else {
+            return;
+        };
+        let mark = self.id();
+        self.close_ask(on);
+        if let Some(t) = self.session_mut(on) {
+            t.terminal.place_at_prompt(mark);
+            t.run_line(&line);
+        }
+        if let Some(s) = self.session_mut(owner) {
+            // The keyboard is the program's, unless more is to follow:
+            // then Esc still stops those.
+            s.ai.held = run.all;
+            s.ai.run = Some(Run {
+                since: Some(Instant::now()),
+                ..run
+            });
+            s.ai.set_run(StepState::Running);
+            if let Some(it) =
+                s.ai.exchange_mut(run.block)
+                    .and_then(|e| e.step_mut(run.step))
+            {
+                it.place = Some((on, mark));
+            }
+        }
+    }
+
+    /// Act on what session `id`'s shell did: say how a suggested command
+    /// ended, offer a fix for one that failed, run what waited.
+    pub(super) fn after_shell(&mut self, id: SessionId) -> Task<AppMessage> {
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        for h in std::mem::take(&mut s.happened) {
+            match h {
+                Happened::Started => self.take_hint(id),
+                Happened::Ended => self.command_ended(id),
+            }
+        }
+        self.advance(id);
+        self.introduce(id);
+        Task::none()
+    }
+
+    fn take_hint(&mut self, id: SessionId) {
+        if let Some(s) = self.session_mut(id)
+            && let Some(h) = s.ai.hint.take()
+        {
+            s.terminal.remove_block(h.block);
+        }
+    }
+
+    fn command_ended(&mut self, id: SessionId) {
         let Some(s) = self.session_mut(id) else {
             return;
         };
-        if assist::prompt_open(s).is_err() {
+        let ran = s.terminal.ran().next_back().cloned();
+        let suggested =
+            |s: &&mut Session| s.ai.run.is_some_and(|r| r.on == id && r.since.is_some());
+        if let Some(owner) = self.sessions.iter_mut().find(suggested) {
+            owner.ai.ended(ran.as_ref());
             return;
         }
-        if let Some(c) = s.ai.as_ref().and_then(Block::command) {
-            let typed = assist::at_prompt(&c.line);
-            s.ai = None;
-            let _ = s.apply(session::Message::Input(typed));
-        }
-    }
-
-    /// Return, where nothing else took it: the preview shown is sent, or
-    /// the answer shown goes to the prompt.
-    pub(super) fn return_on_block(&mut self) -> Task<AppMessage> {
-        let Some(id) = self.block_with_keyboard() else {
-            return Task::none();
+        let Some(ran) = ran.filter(|r| r.failed.is_some()) else {
+            return;
         };
-        let now = Instant::now();
-        let Some(b) = self.session_mut(id).and_then(|s| s.ai.as_ref()) else {
-            return Task::none();
+        self.take_hint(id);
+        let block = self.id();
+        if let Some(s) = self.session_mut(id) {
+            s.terminal.place_at_prompt(block);
+            s.ai.hint = Some(Hint {
+                block,
+                failed: Some(ran),
+            });
+        }
+    }
+
+    /// Say once, at a free prompt, how to ask.
+    fn introduce(&mut self, id: SessionId) {
+        if self.settings.ai.introduced || self.ai.status != Some(Availability::Ready) {
+            return;
+        }
+        let Some(s) = self.asking_session(id) else {
+            return;
         };
-        if b.return_sends(now) {
-            return self.on_block(id, On::Send);
+        let used = s.ai.asking() || s.ai.hint.is_some() || !s.ai.said.is_empty();
+        if assist::blocked(s).is_some() || used {
+            return;
         }
-        if b.on_return(now).is_some() {
-            self.put_at_prompt(id);
+        let block = self.id();
+        if let Some(s) = self.session_mut(id) {
+            s.terminal.place_at_prompt(block);
+            s.ai.hint = Some(Hint {
+                block,
+                failed: None,
+            });
         }
-        Task::none()
+        self.introduced();
     }
 
-    /// The session in front, if its block has the keyboard.
-    pub(super) fn block_with_keyboard(&self) -> Option<SessionId> {
-        let s = self.active_session()?;
-        (self.screen == Screen::Sessions
-            && self.session_cx().keyboard
-            && s.ai.as_ref().is_some_and(|b| b.keyboard))
-        .then_some(s.id)
+    fn introduced(&mut self) {
+        if !self.settings.ai.introduced {
+            self.settings.ai.introduced = true;
+            self.save_settings();
+        }
     }
 
-    /// Copy the answer of the block with the keyboard.
-    pub(super) fn copy_from_block(&mut self) -> Task<AppMessage> {
-        match self.block_with_keyboard() {
-            Some(id) => self.on_block(id, On::Copy),
+    /// A session connected: until how to ask was shown, look whether
+    /// there is a model to ask.
+    pub(super) fn session_up_ai(&mut self) -> Task<AppMessage> {
+        if self.settings.ai.introduced {
+            return Task::none();
+        }
+        self.check_model(Then::Show)
+    }
+
+    /// Copy the open answer, while the keys mean it.
+    pub(super) fn copy_answer(&mut self, id: SessionId) -> Task<AppMessage> {
+        let text = self
+            .session_mut(id)
+            .filter(|s| s.ai.held)
+            .and_then(|s| s.ai.opened())
+            .and_then(|e| match &e.stage {
+                assist::Stage::Answered { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+        match text {
+            Some(text) => self.copy(text, "The answer is on the clipboard."),
             None => Task::none(),
         }
     }
 
     fn on_reply(&mut self, id: SessionId, run: u64, reply: Reply) -> Task<AppMessage> {
-        let event = match reply {
-            Reply::Event(e) => e,
-            Reply::Unready(a) => {
-                let current = self
-                    .session_mut(id)
-                    .and_then(|s| s.ai.as_ref())
-                    .and_then(Block::work)
-                    .is_some_and(|w| w.run == run);
-                if !current {
+        let Some(s) = self.session_mut(id) else {
+            return Task::none();
+        };
+        match reply {
+            Reply::Event(event) => {
+                let Some((sent, ended)) = s.ai.on_event(run, event) else {
                     return Task::none();
+                };
+                if ended != Err(AiError::Unavailable) {
+                    self.ai.status = Some(Availability::Ready);
                 }
-                // Nothing was sent: no record.
-                if let Some(s) = self.session_mut(id) {
-                    s.ai = None;
-                }
-                self.ai.status = Some(a);
-                return self.show_ai_settings();
+                let outcome = match ended {
+                    Ok(()) => Outcome::Answered,
+                    Err(_) => Outcome::Failed,
+                };
+                self.record(id, sent, outcome);
             }
-        };
-        let Some(b) = self.session_mut(id).and_then(|s| s.ai.as_mut()) else {
-            return Task::none();
-        };
-        let sent = b.work().map(|w| w.sent);
-        let ended = b.on_event(run, event);
-        let field = b.has_field() && b.keyboard;
-        let (Some(ended), Some(sent)) = (ended, sent) else {
-            return Task::none();
-        };
-        self.ai.status = Some(Availability::Ready);
-        self.record(
-            id,
-            sent,
-            match ended {
-                Ok(()) => Outcome::Answered,
-                Err(_) => Outcome::Failed,
-            },
-        );
-        if field {
-            focus(ASK_FIELD)
-        } else {
-            Task::none()
+            // Nothing was sent: no record.
+            Reply::Unready(a) => {
+                if s.ai
+                    .on_event(run, Event::Failed(AiError::Unavailable))
+                    .is_some()
+                {
+                    self.ai.status = Some(a);
+                }
+            }
         }
+        Task::none()
     }
 
     /// Note a request in the open safe: its size and end, never its text.
@@ -820,8 +1423,8 @@ impl App {
                     AppMessage::Ai(Message::Tested(round, r))
                 })
             }
-            settings::AiAction::SaveKey(typed) => self.change_key(move |k| k.store(&typed)),
-            settings::AiAction::RemoveKey => self.change_key(|k| k.forget()),
+            settings::AiAction::SaveKey(typed) => self.change_key(true, move |k| k.store(&typed)),
+            settings::AiAction::RemoveKey => self.change_key(false, |k| k.forget()),
             settings::AiAction::ClearRecord => {
                 self.safe.ai_requests.clear();
                 self.save();
@@ -833,6 +1436,7 @@ impl App {
     /// Do `change` to the chosen service's saved key.
     fn change_key(
         &mut self,
+        saves: bool,
         change: impl FnOnce(&ApiKey) -> anyhow::Result<()> + Send + 'static,
     ) -> Task<AppMessage> {
         let Some(key) = self.settings.ai.api_key() else {
@@ -846,7 +1450,7 @@ impl App {
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.map_err(|e| format!("{e:#}")))
             },
-            |r| AppMessage::Ai(Message::KeyChanged(r)),
+            move |r| AppMessage::Ai(Message::KeyChanged(r, saves)),
         )
     }
 
@@ -857,7 +1461,7 @@ impl App {
             && self.tabs.active().is_some_and(|w| {
                 w.sessions()
                     .filter_map(|id| self.sessions.iter().find(|s| s.id == id))
-                    .any(|s| s.ai.as_ref().is_some_and(|b| b.work().is_some()))
+                    .any(|s| s.ai.working())
             })
     }
 
@@ -880,10 +1484,8 @@ mod tests {
     use tero_ai::provider::fake::{Fake, Script};
 
     fn ask() -> tero_ai::Task {
-        tero_ai::Task::Ask {
-            words: prepare("disk space", Source::Line, AiPolicy::Allow).expect("words"),
-            host: HostFacts::default(),
-        }
+        let words = prepare("disk space", Source::Line, AiPolicy::Allow).expect("words");
+        tero_ai::Task::new(TaskKind::Ask, words, HostFacts::default())
     }
 
     #[tokio::test]

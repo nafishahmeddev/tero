@@ -1,14 +1,17 @@
 //! One terminal tab and its connection lifecycle.
-use crate::assist::Block;
+use crate::assist::{Talk, at_prompt};
 use crate::net::{ConnectError, Step, Transport};
 use iced::Task;
 use std::time::Instant;
 use tero_core::shell::{ShellEvent, ShellInput};
-use tero_term::{Options, Output, Select, Terminal};
+use tero_term::{BlockId, Options, Output, Select, Terminal};
 use tero_ui::components::Presence;
 use uuid::Uuid;
 
 pub type SessionId = u64;
+
+/// How text starts that a shell takes as pasted, not typed.
+const PASTED: &[u8] = b"\x1b[200~";
 
 #[derive(Debug, Clone)]
 pub enum Status {
@@ -55,6 +58,17 @@ pub enum Message {
     /// Text size steps from the look's size (0: as set).
     Zoom(Zoom),
     Find(Find),
+    /// A block came out this many rows high.
+    Measured(BlockId, f32),
+}
+
+/// What a session's shell did, for the app to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Happened {
+    /// A command started.
+    Started,
+    /// The last of `terminal.ran()` ended.
+    Ended,
 }
 
 /// A text-size change for one session.
@@ -121,8 +135,10 @@ pub struct Session {
     pub zoom: i8,
     /// The find bar, while open.
     pub find: Option<Finding>,
-    /// The AI block docked under the terminal, while open.
-    pub ai: Option<Block>,
+    /// The questions asked in it, and their answers.
+    pub ai: Talk,
+    /// What its shell did since the app last looked.
+    pub happened: Vec<Happened>,
 }
 
 impl Session {
@@ -151,7 +167,8 @@ impl Session {
             tunnels,
             zoom: 0,
             find: None,
-            ai: None,
+            ai: Talk::default(),
+            happened: Vec::new(),
         }
     }
 
@@ -183,21 +200,16 @@ impl Session {
     }
 
     /// Whether its terminal takes typing when it is the pane in front:
-    /// live, and neither the find bar's field nor the AI block holding
+    /// live, and neither the find bar's field nor a question's holding
     /// the keyboard.
     pub fn takes_keys(&self) -> bool {
-        self.is_live()
-            && !self.find.as_ref().is_some_and(|f| f.typing)
-            && !self.ai.as_ref().is_some_and(|b| b.keyboard)
+        self.is_live() && !self.find.as_ref().is_some_and(|f| f.typing) && !self.ai.asking()
     }
 
-    /// The terminal takes the keyboard back from what is docked with it.
+    /// The terminal takes the keyboard back from the find bar.
     pub fn give_keys(&mut self) {
         if let Some(f) = &mut self.find {
             f.typing = false;
-        }
-        if let Some(b) = &mut self.ai {
-            b.keyboard = false;
         }
     }
 
@@ -205,8 +217,6 @@ impl Session {
     pub fn restart(&mut self) {
         self.status = Status::Connecting;
         self.link = None;
-        self.ai = None;
-        self.terminal.dismiss_failed();
         self.steps.clear();
         self.started = Instant::now();
     }
@@ -215,6 +225,38 @@ impl Session {
         if let Some(link) = &self.link {
             link.send(ShellInput::Data(bytes));
         }
+    }
+
+    /// What the terminal reported: answers to the server go out, the rest
+    /// is kept for the app.
+    fn reported(&mut self, all: Vec<Output>) {
+        for out in all {
+            match out {
+                Output::Write(b) => self.send(b),
+                Output::Title(t) => self.title = (!t.is_empty()).then_some(t),
+                Output::Bell => {}
+                Output::Started => self.happened.push(Happened::Started),
+                Output::Ended => self.happened.push(Happened::Ended),
+            }
+        }
+    }
+
+    /// What is selected: lines of the terminal, or text in an answer.
+    pub fn selected(&self) -> Option<String> {
+        let picked = || self.ai.picked().map(str::to_owned);
+        self.terminal.selection_text().or_else(picked)
+    }
+
+    /// Run `line` at its empty prompt. This is the one place that sends a
+    /// Return nobody typed, and only a press on Run leads here.
+    pub fn run_line(&mut self, line: &str) {
+        let reported = self.terminal.sending(line);
+        self.reported(reported);
+        self.terminal.select(Select::Clear);
+        self.terminal.scroll_to_bottom();
+        let mut bytes = at_prompt(line);
+        bytes.push(b'\r');
+        self.send(bytes);
     }
 
     /// Apply a message to this session. Most are pure state changes; the
@@ -275,22 +317,20 @@ impl Session {
                 self.status = Status::Failed("Cancelled".into());
             }
             Message::Shell(ShellEvent::Output(bytes)) => {
-                for out in self.terminal.feed(&bytes) {
-                    match out {
-                        Output::Write(b) => self.send(b),
-                        Output::Title(t) => self.title = (!t.is_empty()).then_some(t),
-                        Output::Bell => {}
-                    }
-                }
+                let reported = self.terminal.feed(&bytes);
+                self.reported(reported);
             }
             Message::Shell(ShellEvent::Exit(code)) => {
                 self.status = Status::Closed(code);
                 self.link = None;
-                // An answer already here stays to read; one on its way
-                // will not come.
-                self.ai = self.ai.take().and_then(Block::session_closed);
             }
             Message::Input(bytes) => {
+                self.ai.typed();
+                // Return runs what is typed; inside pasted text it doesn't.
+                if bytes.contains(&b'\r') && !bytes.starts_with(PASTED) {
+                    let reported = self.terminal.entered();
+                    self.reported(reported);
+                }
                 self.terminal.select(Select::Clear);
                 self.terminal.scroll_to_bottom();
                 self.send(bytes);
@@ -328,6 +368,7 @@ impl Session {
                 }
             }
             Message::Find(f) => self.on_find(f),
+            Message::Measured(block, rows) => self.terminal.set_block_rows(block, rows),
             Message::Select(change) => {
                 // A press in the terminal gives it the keyboard back.
                 if matches!(change, Select::Start { .. }) {

@@ -13,7 +13,7 @@ pub enum Level {
     /// Reads only: no badge.
     Safe,
     /// Changes files, packages, services or settings, and can be undone or
-    /// redone: an amber "Changes the system" badge.
+    /// redone: an amber "Can change the system" badge.
     Changes,
     /// Deletes, overwrites or stops for good: a red "Can't be undone"
     /// badge.
@@ -25,7 +25,7 @@ impl Level {
     pub fn badge(self) -> Option<&'static str> {
         match self {
             Level::Safe => None,
-            Level::Changes => Some("Changes the system"),
+            Level::Changes => Some("Can change the system"),
             Level::Danger => Some("Can't be undone"),
         }
     }
@@ -104,7 +104,35 @@ pub mod reason {
     pub const DOWNLOAD: &str = "Downloads a file";
     pub const ARCHIVE: &str = "Unpacks or creates archive files";
     pub const DATABASE: &str = "Runs commands against a database";
+    pub const RECALLED: &str = "Runs an earlier command again, which isn't shown here";
+    pub const LOGS_GONE: &str = "Deletes old logs for good";
+    pub const SCRIPT: &str = "Runs a script whose commands aren't shown here";
+    pub const CLOCK: &str = "Changes the system's clock or name";
+    pub const SESSIONS: &str = "Ends people's sessions";
     pub const SCHEDULE: &str = "Changes scheduled jobs";
+}
+
+/// Whether a shell typed at would put an earlier command in place of a
+/// `!` in `line`: what runs is then not what is shown.
+fn recalls(line: &str) -> bool {
+    let (mut quoted, mut escaped) = (false, false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            _ if escaped => escaped = false,
+            '\'' => quoted = !quoted,
+            _ if quoted => {}
+            '\\' => escaped = true,
+            '!' => {
+                let next = chars.peek();
+                if next.is_some_and(|n| !n.is_whitespace() && !matches!(n, '=' | '(' | '"')) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Rates a whole command line.
@@ -112,6 +140,9 @@ pub fn classify(line: &str) -> Verdict {
     let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.contains(":(){:|:&};:") || compact.contains("(){:|:&};") {
         return Verdict::danger(reason::FORK_BOMB);
+    }
+    if recalls(line) {
+        return Verdict::danger(reason::RECALLED);
     }
     let Some(pipelines) = lex(line) else {
         return Verdict::changes(reason::UNREADABLE);
@@ -616,7 +647,26 @@ fn rate_name(name: &str, args: &[String], sub: Option<&str>) -> Verdict {
                 {
                     ch(r::PACKAGES)
                 }
-                "awk" | "gawk" if args.iter().any(|a| a.contains("system(")) => ch(r::UNKNOWN),
+                "awk" | "gawk"
+                    if args
+                        .iter()
+                        .any(|a| a.contains("system(") || a.contains('|') || a.contains('>')) =>
+                {
+                    ch(r::UNKNOWN)
+                }
+                "journalctl" if args.iter().any(|a| a.starts_with("--vacuum")) => dg(r::LOGS_GONE),
+                "journalctl" if has(args, "--rotate") || has(args, "--flush") => ch(r::SERVICE),
+                "source" | "." => ch(r::SCRIPT),
+                "date" if has_flag(args, 's', "--set") => ch(r::CLOCK),
+                "hostname" if first_arg(args).is_some() => ch(r::CLOCK),
+                "loginctl"
+                    if sub.is_some_and(|s| s.starts_with("terminate") || s.starts_with("kill")) =>
+                {
+                    ch(r::SESSIONS)
+                }
+                "sort" if has_flag(args, 'o', "--output") => ch(r::WRITES),
+                "yq" if has_flag(args, 'i', "--inplace") => ch(r::WRITES),
+                "xxd" if has_flag(args, 'r', "") => ch(r::WRITES),
                 "openssl" if args.iter().any(|a| a == "-out") => ch(r::WRITES),
                 "ssh-keygen"
                     if !has_flag(args, 'l', "--list")
@@ -701,6 +751,9 @@ fn rate_name(name: &str, args: &[String], sub: Option<&str>) -> Verdict {
             }
         }
         "tee" => ch(r::WRITES),
+        "nginx" | "apachectl" | "sshd" | "visudo" | "haproxy" if matches!(args, [a] if matches!(a.as_str(), "-t" | "-T" | "-v" | "-V" | "-c")) => {
+            safe
+        }
         "ip" => {
             let verb = args
                 .iter()
@@ -1146,12 +1199,26 @@ mod tests {
     }
 
     #[test]
+    fn a_line_the_shell_would_fill_in_from_its_history_is_never_safe() {
+        for line in ["!!", "sudo !!", "!rm", "echo !$", "ls [!a]*"] {
+            assert_eq!(classify(line).level, Level::Danger, "{line}");
+        }
+        for line in ["[ ! -f x ]", "echo 'hi !there'", "echo hi!", "test a != b"] {
+            assert_eq!(classify(line).level, Level::Safe, "{line}");
+        }
+    }
+
+    #[test]
     fn reading_commands_have_no_badge() {
         for line in [
             "ls -la",
             "cat /etc/os-release",
             "grep -r error /var/log",
             "journalctl -u nginx -n 50",
+            "sudo nginx -t",
+            "date +%s",
+            "hostname -I",
+            "awk '{print $1}' a",
             "df -h",
             "systemctl status nginx",
             "docker ps -a",
@@ -1174,6 +1241,17 @@ mod tests {
             "echo hi > notes.txt",
             "sed -i s/a/b/ file",
             "rm notes.txt",
+            "source ./deploy.env",
+            ". x.sh",
+            "date -s 2020-01-01",
+            "hostname db",
+            "loginctl terminate-user ana",
+            "sort -o a a",
+            "yq -i .a=1 x.yml",
+            "awk '{print > \"x\"}' a",
+            "awk '{print | \"sh\"}' a",
+            "nginx -s stop",
+            "sudo journalctl --rotate",
         ] {
             assert_eq!(level(line), Level::Changes, "{line}");
         }
@@ -1183,6 +1261,7 @@ mod tests {
     fn what_cannot_be_undone_is_red() {
         for line in [
             "rm -rf /var/www",
+            "sudo journalctl --vacuum-size=500M",
             "sudo rm -r build",
             "rm *.log",
             "dd if=x.img of=/dev/sdb bs=4M",
@@ -1256,7 +1335,7 @@ mod tests {
         let v = classify("rm -rf build");
         assert_eq!(v.reason, Some(reason::DELETES_TREE));
         assert_eq!(Level::Danger.badge(), Some("Can't be undone"));
-        assert_eq!(Level::Changes.badge(), Some("Changes the system"));
+        assert_eq!(Level::Changes.badge(), Some("Can change the system"));
         assert_eq!(Level::Safe.badge(), None);
         assert_eq!(classify("ls").reason, None);
     }

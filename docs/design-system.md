@@ -370,32 +370,39 @@ rejected (2026-12-18): in a terminal they read as decoration and
 fight the content. What marks AI is small and consistent instead.
 Reasons and patterns: research/ai-ui-patterns.md.
 
-**Where it lives.** Every AI surface is an **AI block** docked under the
-terminal, where the find bar and the failed-command line dock, so an
-answer sits next to the prompt it is about. One at a time.
+**Where it lives.** Between the lines of the terminal, under what it is
+about. Nothing docks, floats or opens beside it, and the shell's size
+never changes. Plan and rules: design/ai-v0.3.md.
 
-**Parts** (`components::ai`, `components::answer`):
+**Parts** (`components::inline`, `components::markdown`, `components::ai`):
 
 | Part | What it is |
 | --- | --- |
-| `ai_block` | A card on `surface_2` with a hairline edge, ringed in the accent while it has the keyboard (as a field is). The mark starts its first line; the body lines up after the mark. Its inset matches the terminal's, so the mark sits under the terminal's text. |
-| `ai_mark` | The sparkle at icon size SM, in the accent. The only place the sparkle is used, with the AI items of the terminal's menu and the title bar's Ask button. |
-| `ai_progress` | A 2 px accent line crossing the block's top edge while the model works. Same height when idle, so the block never moves. |
-| `thinking` | "Thinking" in medium weight, a band of accent light passing over it. |
-| `streaming` | The answer as it arrives: the newest letters fade in, an accent caret after them. A code span is never split while fading. |
-| `attached` | A quiet chip naming what a request is about: the failed command in monospace, or "4 lines of output". |
-| `AskBar`, `Exchange`, `CommandAnswer` | Ask; Explain and Suggest a fix; a suggested command in a monospace well with its risk badge, **Copy** and **Put at prompt**. |
+| `inline_band` | What each piece sits on: edge to edge, the `band` colour, a hairline above and below. No card, no radius: it is part of the page. |
+| `ai_mark` | The sparkle at icon size SM, in the accent, at the terminal's own left edge. Used only here, with the AI items of the terminal's menu and the title bar's Ask button. |
+| `InlineAsk` | The prompt line taking a question: the shell's prompt, the mark where `$` was, the words in the terminal's font, then what goes along as chips. |
+| `InlineAnswer` | The question, the answer, its commands, what to ask next. One column of `prose::MEASURE`: words, tables and commands end together. |
+| `InlineCommand` | A command in a well: its line, Copy, Edit, Run; the risk under it; then how it ended, in the place Run was. |
+| `markdown` | Headings, lists, tables, quotes, coloured code. Its text is selected like the terminal's. |
+| `inline_past`, `fix_hint`, `ask_hint` | One quiet line each: an earlier answer, a failed command, how to ask. |
+| `ai_progress`, `thinking` | While the model works: a 2 px accent line along the top edge, and a band of light over the words. |
 
 **Rules**
 
 - **No glow, gradient, bubble or AI-only colour.** Accent only, on the
   mark, the progress line, the caret and the shimmer.
+- **No Send button.** Return asks; keys are shown as keys, and can be
+  pressed. Only Run is a filled button, and only one at a time: the one
+  ⌘Return runs.
+- **The first line is as tall in every state,** so an answer lands without
+  moving what is under it.
+- **State is a word, never a colour alone:** Done, Exit 1, Not run.
 - **Motion only while the model works,** and only the progress line, the
   shimmer and the fade-in. Values in `tokens::ai` (line 1.4 s a pass,
   shimmer 1.6 s, fade-in 0.18 s, 30 fps).
 - **Motion is drawn from the app's clock `t`** through pure functions
   (`theme::ai::motion`, tested). The app asks for frames only while a
-  block is working and on screen, so it costs nothing at idle. Under
+  model works and is on screen, so it costs nothing at idle. Under
   Reduce Motion `t` stays fixed and no frames are asked for.
 - **Real content in the gallery:** commands, errors and logs as they
   appear on a server.

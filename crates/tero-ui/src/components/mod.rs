@@ -28,11 +28,13 @@ pub use find_bar::FindBar;
 mod form;
 mod ghost;
 mod header_band;
+mod inline;
 mod input;
 mod kbd;
 mod layers;
 pub mod library;
 mod list_row;
+mod markdown;
 mod menu;
 mod menu_area;
 mod modal;
@@ -44,6 +46,7 @@ pub use unlock::Unlock;
 mod page;
 mod pane_header;
 mod pressable;
+mod question;
 mod quick_connect;
 mod reach;
 pub use reach::{Reachable, reachable};
@@ -70,14 +73,9 @@ mod tooltip;
 mod transfer;
 pub mod typography;
 
-pub use ai::{
-    ai_block, attached, mark as ai_mark, progress as ai_progress, streaming, suggestion, thinking,
-};
+pub use ai::{attached, mark as ai_mark, progress as ai_progress};
 pub use anchor::anchor;
-pub use answer::{
-    AskBar, AskState, CardAbout, CardBody, CardKind, CommandAnswer, Destination, Exchange, Risk,
-    failed_line, prose, risk_line, sent_text,
-};
+pub use answer::{Destination, Risk, risk_line, sent_text};
 pub use avatar::{AvatarSize, avatar};
 pub use badge::{badge, chip, pill, status};
 pub use band::{Band, Fold, band};
@@ -100,10 +98,15 @@ pub use empty_state::empty_state;
 pub use file_list::{FileColumns, FileKind, FileRow, file_header};
 pub use ghost::{drag_ghost, with_ghost};
 pub use header_band::header_band;
+pub use inline::{
+    Attached, CommandState, InlineAnswer, InlineAsk, InlineBody, InlineCommand, ask_hint, fix_hint,
+    inline_band, inline_past, prompt_hint,
+};
 pub use input::{TextField, search_field};
 pub use kbd::{kbd, keycaps};
 pub use layers::{Layers, layers};
 pub use list_row::ListRow;
+pub use markdown::{OnCopy, markdown, markdown_partial};
 pub use menu::{MenuEntry, MenuItem, context_menu, menu};
 pub use menu_area::{MenuArea, menu_area};
 pub use modal::{Modal, ModalSize, dialog, modal};
@@ -111,6 +114,7 @@ pub use nav::{NavItem, nav_icon, nav_item, nav_section};
 pub use page::{page, scroll, scroll_padded};
 pub use pane_header::pane_header;
 pub use pressable::Pressable;
+pub use question::QuestionField;
 pub use quick_connect::quick_connect;
 pub use route::{Hop, Stop, route};
 pub use segmented::{PaneChoice, icon_toggle, pane_switcher, segmented};
@@ -131,7 +135,10 @@ pub use surface::{list_card, pane_frame};
 pub use swatch::{ThemeRow, ThemeSwatch, scheme_thumb, swatch_grid};
 pub use tabs::{Tab, tab_bar};
 pub use tag_input::{add_tags, tag_input};
-pub use terminal_preview::{PreviewLine, terminal_preview, terminal_preview_styled};
+pub use terminal_preview::{
+    PreviewLine, terminal_flow, terminal_lines, terminal_preview, terminal_preview_styled,
+    terminal_selected,
+};
 pub use tile::{TileSize, quiet_tile, tile, tile_with_presence};
 pub use titlebar::titlebar;
 pub use toast::toast;

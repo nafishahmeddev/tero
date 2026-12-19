@@ -77,7 +77,7 @@ pub fn onboarding(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-/// `--ai-sheet <dir> [scale]`: AI v0.2's whole windows on mock data, at
+/// `--ai-sheet <dir> [scale]`: AI's whole windows on mock data, at
 /// the start size and the smallest the window allows, Night and Day.
 pub fn ai(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
@@ -92,7 +92,7 @@ pub fn ai(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     for (name, dark) in [("night", true), ("day", false)] {
         let theme = Theme::new(dark);
         for size in sizes {
-            for (shot, window) in crate::pages::ai::windows(&theme) {
+            for (shot, window) in crate::pages::ai_inline::windows(&theme) {
                 let (frame, report) = canvas.draw(window, size, scale, &theme);
                 if !report.spills.is_empty() {
                     eprintln!("{shot} {name} {}: spills {:?}", size.width, report.spills);

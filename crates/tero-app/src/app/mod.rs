@@ -26,7 +26,10 @@ mod tabs;
 mod update;
 mod view;
 mod workspaces;
-pub use ai::{KeyState as AiKey, Message as AiMessage, On as AiOn, Test as AiTest};
+pub use ai::{
+    KeyState as AiKey, Message as AiMessage, OnAnswer, OnQuestion, Target as AiTarget,
+    Test as AiTest, asks_first, target as ai_target,
+};
 pub use workspaces::{Rename, WorkspaceMessage};
 
 use crate::look::{self, LookEdit};
@@ -463,7 +466,7 @@ impl App {
         self.tabs.focused()
     }
 
-    fn active_session(&self) -> Option<&Session> {
+    pub(crate) fn active_session(&self) -> Option<&Session> {
         self.focused()
             .and_then(|id| self.sessions.iter().find(|s| s.id == id))
     }

@@ -46,4 +46,5 @@ BSD, ISC, Zlib, Unicode-3.0, BSL-1.0, CC0 and MPL-2.0 (`option-ext`).
 Where a crate offers a choice that includes GPL-2.0-only or LGPL, Tero
 uses it under its MIT or Apache-2.0 option. `cargo metadata` lists each
 crate's licence. The HTTP client for AI providers (`hyper`, `hyper-rustls`,
-`rustls` and what they bring) is under MIT, Apache-2.0 and ISC.
+`rustls` and what they bring) is under MIT, Apache-2.0 and ISC. Answers are
+read as Markdown by `pulldown-cmark` (MIT) with `unicase` (MIT or Apache-2.0).

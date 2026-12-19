@@ -1,17 +1,21 @@
+use crate::blocks::BlockId;
 use crate::colors::resolve;
+use crate::flow::Flow;
 use crate::input;
 use crate::model::{Select, SelectKind, Terminal, cell_text};
+use alacritty_terminal::index::{Column, Line, Point as GridPoint};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::text::{self, Paragraph as _, Renderer as _};
-use iced::advanced::widget::{Tree, Widget, tree};
-use iced::advanced::{Clipboard, Renderer as _, Shell, mouse};
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Renderer as _, Shell, mouse, overlay};
 use iced::alignment;
 use iced::{
-    Color, Element, Event, Length, Pixels, Point, Rectangle, Renderer, Size, keyboard, window,
+    Color, Element, Event, Length, Pixels, Point, Rectangle, Renderer, Size, Vector, keyboard,
+    window,
 };
 use tero_ui::Theme;
 use tero_ui::theme::TerminalStyle as Look;
@@ -35,6 +39,11 @@ fn metrics(look: &Look) -> Metrics {
 /// Which keys a terminal leaves to the app.
 type Leaves<'a> = Box<dyn Fn(&keyboard::Key, keyboard::Modifiers) -> bool + 'a>;
 
+/// What a key does instead of reaching the shell, by the key, what is
+/// held with it and what it types.
+type Takes<'a, M> =
+    Box<dyn Fn(&keyboard::Key, keyboard::Modifiers, Option<&str>) -> Option<M> + 'a>;
+
 /// Draws a [`Terminal`] and turns input into bytes.
 pub struct TerminalView<'a, M> {
     terminal: &'a Terminal,
@@ -48,9 +57,14 @@ pub struct TerminalView<'a, M> {
     on_menu: Option<Box<dyn Fn(Point) -> M + 'a>>,
     /// Keys the terminal leaves to the app (its shortcuts).
     leaves: Leaves<'a>,
+    takes: Takes<'a, M>,
     /// Option/Alt sends Esc before the key (Meta). Off: Option types
     /// the character the layout gives it.
     alt_is_meta: bool,
+    /// What stands between its rows, by the block it fills.
+    blocks: Vec<BlockId>,
+    contents: Vec<Element<'a, M, Theme, Renderer>>,
+    on_measure: Option<Box<dyn Fn(BlockId, f32) -> M + 'a>>,
 }
 
 impl<'a, M> TerminalView<'a, M> {
@@ -70,7 +84,11 @@ impl<'a, M> TerminalView<'a, M> {
             on_select: None,
             on_menu: None,
             leaves: Box::new(|_, m| m.logo() || (m.control() && m.shift())),
+            takes: Box::new(|_, _, _| None),
             alt_is_meta: true,
+            blocks: Vec::new(),
+            contents: Vec::new(),
+            on_measure: None,
         }
     }
 
@@ -78,6 +96,16 @@ impl<'a, M> TerminalView<'a, M> {
     /// ⌘ key and every Ctrl+Shift key.
     pub fn leaves(mut self, f: impl Fn(&keyboard::Key, keyboard::Modifiers) -> bool + 'a) -> Self {
         self.leaves = Box::new(f);
+        self
+    }
+
+    /// Keys that do something here instead of going to the shell, for as
+    /// long as they mean it.
+    pub fn takes(
+        mut self,
+        f: impl Fn(&keyboard::Key, keyboard::Modifiers, Option<&str>) -> Option<M> + 'a,
+    ) -> Self {
+        self.takes = Box::new(f);
         self
     }
 
@@ -122,16 +150,40 @@ impl<'a, M> TerminalView<'a, M> {
         self
     }
 
-    /// The cell under `position`, clamped to the grid, and whether the
-    /// pointer is on its right half.
-    fn cell_at(&self, bounds: Rectangle, cell: Size, position: Point) -> (u16, u16, bool) {
+    /// What fills the terminal's blocks. `on_measure` hears how high
+    /// each came out, in rows.
+    pub fn blocks(
+        mut self,
+        blocks: impl IntoIterator<Item = (BlockId, Element<'a, M, Theme, Renderer>)>,
+        on_measure: impl Fn(BlockId, f32) -> M + 'a,
+    ) -> Self {
+        (self.blocks, self.contents) = blocks.into_iter().unzip();
+        self.on_measure = Some(Box::new(on_measure));
+        self
+    }
+
+    /// Where everything goes, with each block as high as it was laid out.
+    fn flow(&self, layout: Layout<'_>, cell: Size) -> (Vec<BlockId>, Flow) {
+        self.terminal.flow_with(|id| {
+            let i = self.blocks.iter().position(|b| *b == id)?;
+            let node = layout.children().nth(i)?;
+            Some(node.bounds().height / cell.height)
+        })
+    }
+
+    /// The cell under `position`, clamped to the rows there are, and
+    /// whether the pointer is on its right half. Over a block it is the
+    /// row above.
+    fn cell_at(&self, layout: Layout<'_>, cell: Size, position: Point) -> (u16, i32, bool) {
+        let bounds = layout.bounds();
         let x = (position.x - bounds.x - self.padding).max(0.0);
-        let y = (position.y - bounds.y - self.padding).max(0.0);
+        let y = (position.y - bounds.y - self.padding).clamp(0.0, bounds.height);
         let column = (x / cell.width).floor();
         let right_half = x - column * cell.width > cell.width / 2.0;
         let column = (column as u16).min(self.terminal.columns().saturating_sub(1));
-        let line = ((y / cell.height).floor() as u16).min(self.terminal.lines().saturating_sub(1));
-        (column, line, right_half)
+        let (_, flow) = self.flow(layout, cell);
+        let top = flow.top(self.terminal.scrolled());
+        (column, flow.row_at(top + y / cell.height), right_half)
     }
 
     fn grid_for(&self, bounds: Rectangle, cell: Size) -> (u16, u16) {
@@ -202,13 +254,91 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
         tree::State::new(State::default())
     }
 
+    fn children(&self) -> Vec<Tree> {
+        self.contents.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.contents);
+    }
+
     fn layout(
         &mut self,
-        _tree: &mut Tree,
-        _renderer: &Renderer,
+        tree: &mut Tree,
+        renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::Node::new(limits.max())
+        let size = limits.max();
+        if self.contents.is_empty() {
+            return layout::Node::new(size);
+        }
+        let cell = tree
+            .state
+            .downcast_mut::<State>()
+            .cell(renderer, metrics(&self.look));
+        let across = layout::Limits::new(Size::ZERO, Size::new(size.width, f32::INFINITY));
+        let nodes: Vec<layout::Node> = self
+            .contents
+            .iter_mut()
+            .zip(&mut tree.children)
+            .map(|(c, t)| c.as_widget_mut().layout(t, renderer, &across))
+            .collect();
+        let (ids, flow) = self.terminal.flow_with(|id| {
+            let i = self.blocks.iter().position(|b| *b == id)?;
+            Some(nodes[i].size().height / cell.height)
+        });
+        let top = flow.top(self.terminal.scrolled());
+        let nodes = self
+            .blocks
+            .iter()
+            .zip(nodes)
+            .map(|(id, node)| {
+                let y = match ids.iter().position(|i| i == id) {
+                    Some(i) => self.padding + (flow.block(i) - top) * cell.height,
+                    // Not shown: a full-screen program has the screen.
+                    None => -node.size().height - 1.0,
+                };
+                node.move_to(Point::new(0.0, y.round()))
+            })
+            .collect();
+        layout::Node::with_children(size, nodes)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.traverse(&mut |operation| {
+            for ((c, t), l) in self
+                .contents
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+            {
+                c.as_widget_mut().operate(t, l, renderer, operation);
+            }
+        });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        overlay::from_children(
+            &mut self.contents,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 
     fn update(
@@ -218,12 +348,34 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
-        let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        // Blocks first. One that is scrolled partly out is not under a
+        // pointer outside the terminal.
+        let inside = if cursor.is_over(bounds) {
+            cursor
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        let seen = bounds.intersection(viewport).unwrap_or(bounds);
+        for ((c, t), l) in self
+            .contents
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            c.as_widget_mut()
+                .update(t, event, l, inside, renderer, clipboard, shell, &seen);
+        }
+        if shell.is_event_captured() {
+            return;
+        }
+        let on_block = layout.children().any(|l| inside.is_over(l.bounds()));
+
+        let state = tree.state.downcast_mut::<State>();
         let cell = state.cell(renderer, metrics(&self.look));
 
         match event {
@@ -234,6 +386,14 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 if grid != current && state.requested != Some(grid) {
                     state.requested = Some(grid);
                     shell.publish((self.on_resize)(grid.0, grid.1));
+                }
+                if let Some(on_measure) = &self.on_measure {
+                    for (id, l) in self.blocks.iter().zip(layout.children()) {
+                        let rows = l.bounds().height / cell.height;
+                        if self.terminal.block_rows(*id).is_some_and(|r| r != rows) {
+                            shell.publish(on_measure(*id, rows));
+                        }
+                    }
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -260,6 +420,13 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 if (self.leaves)(key, *modifiers) {
                     return;
                 }
+                if let Some(m) = (self.takes)(key, *modifiers, text.as_deref()) {
+                    if !repeat {
+                        shell.publish(m);
+                    }
+                    shell.capture_event();
+                    return;
+                }
                 if let Some(bytes) = input::encode(
                     key,
                     *modifiers,
@@ -271,6 +438,7 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                     shell.capture_event();
                 }
             }
+            Event::Mouse(mouse::Event::ButtonPressed(_)) if on_block => {}
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let (Some(on_select), Some(position)) =
                     (&self.on_select, cursor.position_over(bounds))
@@ -280,7 +448,7 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 let click = mouse::Click::new(position, mouse::Button::Left, state.last_click);
                 state.last_click = Some(click);
                 state.dragging = true;
-                let (column, line, right_half) = self.cell_at(bounds, cell, position);
+                let (column, line, right_half) = self.cell_at(layout, cell, position);
                 let kind = match click.kind() {
                     mouse::click::Kind::Single => SelectKind::Chars,
                     mouse::click::Kind::Double => SelectKind::Words,
@@ -304,7 +472,7 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
                 if let Some(on_select) = &self.on_select {
-                    let (column, line, right_half) = self.cell_at(bounds, cell, *position);
+                    let (column, line, right_half) = self.cell_at(layout, cell, *position);
                     shell.publish(on_select(Select::Extend {
                         column,
                         line,
@@ -348,11 +516,11 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
         &self,
         tree: &Tree,
         renderer: &mut Renderer,
-        _theme: &Theme,
-        _style: &renderer::Style,
+        theme: &Theme,
+        style: &renderer::Style,
         layout: Layout<'_>,
-        _cursor: mouse::Cursor,
-        _viewport: &Rectangle,
+        pointer: mouse::Cursor,
+        viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<State>();
         let cell = state
@@ -373,16 +541,22 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
 
         let origin = Point::new(bounds.x + self.padding, bounds.y + self.padding);
         let content = self.terminal.term.renderable_content();
-        let offset = content.display_offset as i32;
         let cursor = content.cursor;
         let selection = content.selection;
         let clip = bounds;
 
+        let (_, flow) = self.flow(layout, cell);
+        let room = (bounds.height - self.padding) / cell.height;
+        let rows: Vec<(i32, f32)> = flow.rows(self.terminal.scrolled(), room).collect();
+        let grid = self.terminal.term.grid();
+        let cells = rows.iter().flat_map(|(line, y)| {
+            let row = &grid[Line(*line)];
+            (0..usize::from(self.terminal.columns()))
+                .map(move |col| (*line, *y, col, &row[Column(col)]))
+        });
+
         let mut run = Run::default();
-        for indexed in content.display_iter {
-            let row = indexed.point.line.0 + offset;
-            let col = indexed.point.column.0;
-            let c = &indexed.cell;
+        for (line, row, col, c) in cells {
             if c.flags
                 .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
             {
@@ -399,7 +573,7 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 fg = bg.unwrap_or(palette.background);
                 bg = Some(f);
             }
-            if selection.is_some_and(|s| s.contains(indexed.point)) {
+            if selection.is_some_and(|s| s.contains(GridPoint::new(Line(line), Column(col)))) {
                 bg = Some(palette.selection);
             }
             if c.flags.contains(Flags::DIM) {
@@ -438,10 +612,13 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
         }
         run.flush(renderer, origin, cell, &self.look, clip);
 
-        // Cursor (only on the live screen).
-        if offset == 0 && cursor.shape != CursorShape::Hidden {
+        // The cursor, where its row is in view.
+        let on = rows.iter().find(|(line, _)| *line == cursor.point.line.0);
+        if let Some((_, row)) = on
+            && cursor.shape != CursorShape::Hidden
+        {
             let x = origin.x + cursor.point.column.0 as f32 * cell.width;
-            let y = origin.y + (cursor.point.line.0) as f32 * cell.height;
+            let y = origin.y + row * cell.height;
             let color = palette.cursor;
             let rect = |x, y, w, h| Rectangle {
                 x,
@@ -481,20 +658,53 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 ),
             }
         }
+
+        // The blocks, over the rows and cut where the terminal ends.
+        let Some(seen) = bounds.intersection(viewport) else {
+            return;
+        };
+        let pointer = if pointer.is_over(bounds) {
+            pointer
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        for ((c, t), l) in self
+            .contents
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+        {
+            if l.bounds().intersects(&seen) {
+                renderer.with_layer(seen, |renderer| {
+                    c.as_widget()
+                        .draw(t, renderer, theme, style, l, pointer, &seen);
+                });
+            }
+        }
     }
 
     fn mouse_interaction(
         &self,
-        _tree: &Tree,
+        tree: &Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _viewport: &Rectangle,
-        _renderer: &Renderer,
+        viewport: &Rectangle,
+        renderer: &Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Text
+        if !cursor.is_over(layout.bounds()) {
+            return mouse::Interaction::None;
+        }
+        let on = self
+            .contents
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+            .find(|(_, l)| cursor.is_over(l.bounds()));
+        if let Some(((c, t), l)) = on {
+            c.as_widget()
+                .mouse_interaction(t, l, cursor, viewport, renderer)
         } else {
-            mouse::Interaction::None
+            mouse::Interaction::Text
         }
     }
 }
@@ -523,7 +733,8 @@ impl Default for Style {
 /// Consecutive cells on one row sharing a style, drawn with one text call.
 #[derive(Default)]
 struct Run {
-    row: i32,
+    /// Where its row is, from the first in view.
+    row: f32,
     start_col: usize,
     end_col: usize,
     style: Style,
@@ -544,7 +755,7 @@ impl Run {
             return;
         }
         let x = origin.x + self.start_col as f32 * cell.width;
-        let y = origin.y + self.row as f32 * cell.height;
+        let y = origin.y + self.row * cell.height;
         let width = (self.end_col - self.start_col) as f32 * cell.width;
         let fill = Rectangle {
             x,

@@ -31,6 +31,9 @@ pub struct Colors {
     pub surface_1: Color,
     pub surface_2: Color,
     pub surface_3: Color,
+    /// An AI answer between a terminal's lines: set apart from the
+    /// terminal in both themes, where `surface_2` is nearly its white.
+    pub band: Color,
     pub surface_4: Color,
     pub border_subtle: Color,
     pub border: Color,
@@ -62,6 +65,7 @@ impl Colors {
         surface_1: hex(0x101529),
         surface_2: hex(0x1B2036),
         surface_3: hex(0x232842),
+        band: hex(0x1B2036),
         surface_4: hex(0x2C3250),
         border_subtle: hexa(0xA9B4E6, 0.07),
         border: hexa(0xA9B4E6, 0.11),
@@ -108,6 +112,7 @@ impl Colors {
         surface_1: hex(0xF6F7FB),
         surface_2: hex(0xFEFEFF),
         surface_3: hex(0xE4E7F1),
+        band: hex(0xEFF1F8),
         surface_4: hex(0xDADEEA),
         border_subtle: hex(0xE2E4ED),
         border: hex(0xD2D5E1),

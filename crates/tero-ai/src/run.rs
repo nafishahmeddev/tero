@@ -16,16 +16,23 @@ pub fn run(
     task: Task,
     cancel: CancelToken,
 ) -> BoxStream<'static, Event> {
-    let kind = task.kind();
     let started = stream::once(async { Event::Started });
     let rest = stream::once(async move {
         if provider.availability().await != Availability::Ready {
             return stream::iter([Event::Failed(AiError::Unavailable)]).boxed();
         }
         let (first, whole) = provider.kind().timeouts();
+        let task = task.fit(provider.kind().room());
         let pieces = provider.generate(prompt::build(&task));
         let start = Instant::now();
-        answer(pieces, start + first, start + whole, cancel, kind).boxed()
+        answer(
+            pieces,
+            start + first,
+            start + whole,
+            cancel,
+            task.host.named,
+        )
+        .boxed()
     })
     .flatten();
     started.chain(rest).boxed()
@@ -38,7 +45,7 @@ struct State<S> {
     first_by: Instant,
     whole_by: Instant,
     cancel: CancelToken,
-    kind: crate::TaskKind,
+    named: Vec<String>,
     done: bool,
 }
 
@@ -47,7 +54,7 @@ fn answer<S>(
     first_by: Instant,
     whole_by: Instant,
     cancel: CancelToken,
-    kind: crate::TaskKind,
+    named: Vec<String>,
 ) -> impl Stream<Item = Event>
 where
     S: Stream<Item = Result<String, AiError>> + Unpin + Send,
@@ -59,7 +66,7 @@ where
         first_by,
         whole_by,
         cancel,
-        kind,
+        named,
         done: false,
     };
     stream::unfold(state, |mut s| async move {
@@ -78,7 +85,7 @@ where
             }
             Ok(None) => {
                 s.done = true;
-                match parse::answer(s.kind, &s.text) {
+                match parse::answer(&s.text, &s.named) {
                     Ok(answer) => Event::Done(answer),
                     Err(e) => Event::Failed(e),
                 }
@@ -94,7 +101,7 @@ where
                 } else {
                     s.got_any = true;
                     s.text.push_str(&piece);
-                    Event::Text(s.text.clone())
+                    Event::Text(parse::so_far(&s.text))
                 }
             }
         };
@@ -109,14 +116,12 @@ mod tests {
     use crate::danger::Level;
     use crate::provider::fake::{Fake, Script};
     use crate::provider::{ProviderKind, Unready};
-    use crate::{Answer, HostFacts};
+    use crate::{HostFacts, TaskKind};
     use std::time::Duration;
 
     fn ask(words: &str) -> Task {
-        Task::Ask {
-            words: prepare(words, Source::Line, AiPolicy::Allow).expect("prepared"),
-            host: HostFacts::default(),
-        }
+        let words = prepare(words, Source::Line, AiPolicy::Allow).expect("prepared");
+        Task::new(TaskKind::Ask, words, HostFacts::default())
     }
 
     async fn events(p: Arc<dyn Provider>, task: Task, cancel: CancelToken) -> Vec<Event> {
@@ -125,24 +130,25 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_streams_then_arrives_rated() {
-        let fake = Arc::new(Fake::answering("rm -rf build\nDeletes the build folder."));
+        let fake = Arc::new(Fake::answering(
+            "Deletes the folder.\n\n```sh\nrm -rf build\n```",
+        ));
         let ev = events(fake, ask("delete build"), CancelToken::new()).await;
         assert_eq!(ev.first(), Some(&Event::Started));
         assert!(matches!(ev[1], Event::Text(_)));
-        let Some(Event::Done(Answer::Command { line, danger, .. })) = ev.last() else {
+        let Some(Event::Done(a)) = ev.last() else {
             panic!("{ev:?}")
         };
-        assert_eq!(line, "rm -rf build");
-        assert_eq!(danger.level, Level::Danger);
+        assert_eq!(a.text, "Deletes the folder.");
+        assert_eq!(a.commands[0].line, "rm -rf build");
+        assert_eq!(a.commands[0].danger.level, Level::Danger);
     }
 
     #[tokio::test]
     async fn the_prompt_sent_holds_only_prepared_text() {
         let fake = Arc::new(Fake::answering("ls\nLists."));
-        let task = Task::Explain {
-            text: prepare("token=abcdefgh1234", Source::Selection, AiPolicy::Allow).expect("p"),
-            host: HostFacts::default(),
-        };
+        let mut task = ask("what is this?");
+        task.selection = prepare("token=abcdefgh1234", Source::Selection, AiPolicy::Allow).ok();
         let _ = events(fake.clone(), task, CancelToken::new()).await;
         let prompts = fake.prompts.lock().expect("prompts");
         assert!(prompts[0].user.contains("token=‹secret›"));
@@ -160,10 +166,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refusal_is_refused_not_guessed() {
-        let fake = Arc::new(Fake::answering("Sorry, I can't do that."));
+    async fn an_empty_answer_is_none() {
+        let fake = Arc::new(Fake::answering(" "));
         let ev = events(fake, ask("x"), CancelToken::new()).await;
         assert_eq!(ev.last(), Some(&Event::Failed(AiError::Refused)));
+    }
+
+    #[tokio::test]
+    async fn a_small_model_is_given_no_more_than_it_can_read() {
+        let fake = Arc::new(Fake::answering("ok"));
+        let mut task = ask("what is this?");
+        let long = "a b c d\n".repeat(1900);
+        task.selection = prepare(&long, Source::Selection, AiPolicy::Allow).ok();
+        task.ran = vec![crate::Ran {
+            command: None,
+            output: prepare(&long, Source::Output, AiPolicy::Allow).ok(),
+            exit: None,
+        }];
+        let _ = events(fake.clone(), task, CancelToken::new()).await;
+        let sent = fake.prompts.lock().expect("prompts")[0].user.len();
+        assert!(sent < ProviderKind::OnDevice.room() + 1024, "{sent}");
     }
 
     #[tokio::test]

@@ -73,6 +73,10 @@ pub struct AiSettings {
     pub cloud: AiServer,
     /// Show what is sent before it leaves this computer's network.
     pub preview_cloud: bool,
+    /// Start shells so that they say how each command ends.
+    pub shell_reports: bool,
+    /// How to ask was shown at a prompt, once.
+    pub introduced: bool,
 }
 
 /// A server that speaks the chat completions API, as typed.
@@ -96,6 +100,8 @@ impl Default for AiSettings {
             anthropic_model: ANTHROPIC_MODEL.to_owned(),
             cloud: AiServer::default(),
             preview_cloud: true,
+            shell_reports: true,
+            introduced: false,
         }
     }
 }

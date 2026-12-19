@@ -146,13 +146,17 @@ impl Provider for Http {
     }
 
     /// Whether it is set up. Nothing is sent to find out: a server that
-    /// doesn't answer says so when it is asked something.
+    /// doesn't answer says so when it is asked something. The key and the
+    /// certificates are read here, so the first question needn't wait.
     async fn availability(&self) -> Availability {
         let keyed = self.shared.key_source.is_none() || {
             let shared = self.shared.clone();
-            blocking(move || shared.key())
-                .await
-                .is_ok_and(|k| k.is_some())
+            blocking(move || {
+                let _ = shared.client();
+                shared.key()
+            })
+            .await
+            .is_ok_and(|k| k.is_some())
         };
         if keyed && !self.model.trim().is_empty() {
             Availability::Ready

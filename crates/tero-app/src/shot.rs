@@ -9,7 +9,7 @@
 //! show. `TERO_SHOT_FROM=<step>` starts the script there: 72 connects to a
 //! demo host of its own, for the find bar and the AI screens.
 use crate::app::{
-    AiMessage, AiOn, App, MenuFor, Message, SafeForm, SafeMessage, Screen, SplitTo,
+    AiMessage, App, MenuFor, Message, OnQuestion, SafeForm, SafeMessage, Screen, Shortcut, SplitTo,
     WorkspaceMessage,
 };
 use crate::look::LookEdit;
@@ -648,10 +648,11 @@ fn script(
             Some(h) => (
                 vec![
                     look(Appearance::System),
+                    Message::Settings(settings::Message::Assist(true)),
                     Message::Hosts(hosts::Message::Connect(h)),
                 ],
                 3000,
-                None,
+                Some("ai-introduced"),
             ),
             None => (vec![], 0, None),
         },
@@ -670,63 +671,41 @@ fn script(
             Some(id) => (vec![Message::Session(id, session::Message::Find(session::Find::Close))], 0, None),
             None => (vec![], 0, None),
         },
-        // AI, answered by the demo model.
-        75 => match app.active_id() {
-            Some(id) => (
+        // AI, answered by the demo model, in the demo server's own shell.
+        75 => (
+            [
                 vec![
-                    Message::Settings(settings::Message::Assist(true)),
                     Message::SideTab(SideTab::Host),
                     Message::ToggleSidePanel,
-                    printed(id, FAILED_RUN),
                 ],
-                600,
-                Some("ai-failed"),
-            ),
-            None => (vec![], 0, None),
-        },
-        76 => (ai(app, AiMessage::FixFailed), 1400, Some("ai-fix-working")),
+                typed(app, "sudo systemctl restart ngnix\r"),
+            ]
+            .concat(),
+            900,
+            Some("ai-failed"),
+        ),
+        76 => (ai(app, AiMessage::FixFailed), 500, Some("ai-fix-working")),
         77 => (vec![], 5000, Some("ai-fix")),
-        78 => (
-            [block(app, AiOn::Close), vec![Message::Ai(AiMessage::Ask)]].concat(),
-            500,
-            Some("ai-ask"),
-        ),
-        79 => (block(app, AiOn::Pick("What's using port 8080?")), 350, Some("ai-asking")),
-        80 => (vec![], 4000, Some("ai-answer")),
-        81 => (
-            [block(app, AiOn::Edit), block(app, AiOn::Pick("Free up disk space"))].concat(),
-            4000,
-            Some("ai-answer-danger"),
-        ),
-        82 => match app.active_id() {
+        78 => (vec![Message::Ai(AiMessage::RunKey)], 400, Some("ai-fix-asks")),
+        79 => (sure(app, 0), 1500, Some("ai-fix-ran")),
+        80 => (asks(app, "What is filling the disk?"), 400, Some("ai-ask")),
+        81 => (question(app, OnQuestion::Ask), 350, Some("ai-asking")),
+        82 => (vec![], 6000, Some("ai-answer")),
+        83 => (run(app, 0), 1500, None),
+        84 => (run(app, 2), 400, Some("ai-confirm")),
+        85 => match app.active_id() {
             Some(id) => (
-                [
-                    block(app, AiOn::Close),
-                    vec![
-                        Message::Session(id, session::Message::SelectAll),
-                        Message::Ai(AiMessage::Selected(id, TaskKind::Explain)),
-                    ],
-                ]
-                .concat(),
-                2200,
-                Some("ai-explain-working"),
-            ),
-            None => (vec![], 0, None),
-        },
-        83 => (vec![], 5000, Some("ai-explain")),
-        84 => match app.active_id() {
-            Some(id) => (
-                [
-                    block(app, AiOn::Close),
-                    vec![Message::Session(id, session::Message::SelectAll), Message::OpenMenu(MenuFor::Terminal(id), iced::Point::new(620.0, 320.0))],
-                ]
-                .concat(),
+                vec![
+                    Message::Shortcut(Shortcut::Dismiss),
+                    Message::Session(id, session::Message::SelectAll),
+                    Message::OpenMenu(MenuFor::Terminal(id), iced::Point::new(620.0, 320.0)),
+                ],
                 300,
                 Some("terminal-menu"),
             ),
             None => (vec![], 0, None),
         },
-        85 => (
+        86 => (
             vec![
                 Message::CloseMenu,
                 Message::Settings(settings::Message::Open),
@@ -736,12 +715,12 @@ fn script(
             1500,
             Some("settings-ai"),
         ),
-        86 => (
+        87 => (
             vec![Message::Settings(settings::Message::Assist(false))],
             300,
             Some("settings-ai-off"),
         ),
-        87 => (
+        88 => (
             [
                 vec![
                     Message::Settings(settings::Message::Assist(true)),
@@ -761,16 +740,24 @@ fn script(
             400,
             Some("editor-ai-end"),
         ),
-        88 => (
-            vec![
-                Message::Editor(editor::Message::Close),
-                Message::Navigate(Screen::Sessions),
-            ],
+        89 => (
+            [
+                vec![
+                    Message::Editor(editor::Message::Close),
+                    Message::Navigate(Screen::Sessions),
+                ],
+                app.active_id()
+                    .map(|id| Message::Session(id, session::Message::Select(tero_term::Select::Clear)))
+                    .into_iter()
+                    .collect(),
+                ai(app, AiMessage::AskHere),
+            ]
+            .concat(),
             400,
             Some("ai-never"),
         ),
         // Another provider: its setup, then what it would be sent.
-        89 => (
+        90 => (
             vec![
                 Message::Settings(settings::Message::Open),
                 Message::Settings(settings::Message::Section(settings::Section::Ai)),
@@ -780,7 +767,7 @@ fn script(
             400,
             Some("settings-ai-address"),
         ),
-        90 => (
+        91 => (
             vec![
                 Message::Settings(settings::Message::Address("http://localhost:11434/v1".into())),
                 Message::Settings(settings::Message::ModelName("llama3.2".into())),
@@ -789,7 +776,7 @@ fn script(
             1500,
             Some("settings-ai-local"),
         ),
-        91 => (
+        92 => (
             vec![
                 Message::Settings(settings::Message::Provider(ProviderKind::Anthropic)),
                 key_found(false),
@@ -798,13 +785,13 @@ fn script(
             400,
             Some("settings-ai-key"),
         ),
-        92 => (
+        93 => (
             vec![key_found(true), Message::Settings(settings::Message::Ai(settings::AiAction::Test))],
             1500,
             Some("settings-ai-cloud"),
         ),
-        93 => (vec![], 100, Some("settings-ai-cloud-end")),
-        94 => (
+        94 => (vec![], 100, Some("settings-ai-cloud-end")),
+        95 => (
             [
                 vec![
                     Message::Settings(settings::Message::Close),
@@ -815,6 +802,7 @@ fn script(
                         vec![
                             Message::Hosts(hosts::Message::Edit(h)),
                             Message::Editor(editor::Message::NeverSend(false)),
+                            Message::Editor(editor::Message::AsksBeforeRun(false)),
                             Message::Editor(editor::Message::Close),
                         ]
                     })
@@ -825,46 +813,35 @@ fn script(
             400,
             None,
         ),
-        95 => match app.active_id() {
+        96 => (typed(app, "./migrate.sh"), 300, None),
+        97 => (typed(app, "\r"), 900, None),
+        98 => (ai(app, AiMessage::FixFailed), 400, Some("ai-preview")),
+        99 => (
+            [
+                vec![Message::Shortcut(Shortcut::Dismiss)],
+                vec![Message::Settings(settings::Message::Provider(ProviderKind::OnDevice))],
+                asks(app, "Is the web server up?"),
+                question(app, OnQuestion::Ask),
+            ]
+            .concat(),
+            5000,
+            Some("ai-steps"),
+        ),
+        100 => (all(app), 1500, Some("ai-steps-ran")),
+        101 => match app.active_id() {
             Some(id) => (
-                vec![printed(id, SECRET_RUN), Message::Ai(AiMessage::FixFailed(id))],
-                400,
-                Some("ai-preview"),
+                vec![
+                    Message::Session(id, session::Message::SelectAll),
+                    Message::Ai(AiMessage::Selected(id, TaskKind::Explain)),
+                ],
+                6000,
+                Some("ai-explain"),
             ),
             None => (vec![], 0, None),
         },
-        96 => (
-            [
-                block(app, AiOn::Close),
-                vec![Message::Ai(AiMessage::Ask)],
-                block(app, AiOn::Pick("What's using port 8080?")),
-            ]
-            .concat(),
-            400,
-            None,
-        ),
-        97 => (
-            block(app, AiOn::Pick("What's using port 8080?")),
-            400,
-            Some("ai-ask-preview"),
-        ),
         _ => return None,
     })
 }
-
-/// What a failed command prints, as a shell that marks its commands
-/// sends it.
-const FAILED_RUN: &str = "\x1b[2J\x1b[H\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07\
-sudo systemctl restart ngnix\r\n\x1b]133;C\x07\
-Failed to restart ngnix.service: Unit ngnix.service not found.\r\n\x1b]133;D;5\x07\
-\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07";
-
-/// The same, with a secret in what it prints.
-const SECRET_RUN: &str = "\x1b[2J\x1b[H\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07\
-./migrate.sh\r\n\x1b]133;C\x07\
-Connecting with DB_PASSWORD=correct-horse-battery\r\n\
-psql: error: connection to server at \"10.0.4.12\", port 5432 failed: Connection refused\r\n\x1b]133;D;2\x07\
-\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07";
 
 /// Whether the chosen service's key is saved, said without looking in
 /// the keychain.
@@ -873,12 +850,12 @@ fn key_found(found: bool) -> Message {
     Message::Ai(AiMessage::KeyFound(service, found))
 }
 
-/// `text` arriving in session `id`, as from its server.
-fn printed(id: session::SessionId, text: &str) -> Message {
-    Message::Session(
-        id,
-        session::Message::Shell(tero_core::shell::ShellEvent::Output(text.into())),
-    )
+/// `text` typed into the session in front.
+fn typed(app: &App, text: &str) -> Vec<Message> {
+    app.active_id()
+        .map(|id| Message::Session(id, session::Message::Input(text.into())))
+        .into_iter()
+        .collect()
 }
 
 /// An AI message to the session in front.
@@ -889,12 +866,52 @@ fn ai(app: &App, m: fn(session::SessionId) -> AiMessage) -> Vec<Message> {
         .collect()
 }
 
-/// Something done to the AI block of the session in front.
-fn block(app: &App, on: AiOn) -> Vec<Message> {
+/// Something done to the question in the session in front.
+fn question(app: &App, on: OnQuestion) -> Vec<Message> {
     app.active_id()
-        .map(|id| Message::Ai(AiMessage::Block(id, on)))
+        .map(|id| Message::Ai(AiMessage::Question(id, on)))
         .into_iter()
         .collect()
+}
+
+/// `words` typed as a question, not asked yet.
+fn asks(app: &App, words: &str) -> Vec<Message> {
+    use iced::widget::text_editor::{Action, Edit};
+    let words = Action::Edit(Edit::Paste(Arc::new(words.to_owned())));
+    [
+        ai(app, AiMessage::AskHere),
+        question(app, OnQuestion::Edit(words)),
+    ]
+    .concat()
+}
+
+/// Run pressed on a command of the open answer.
+fn run(app: &App, step: usize) -> Vec<Message> {
+    open_answer(app)
+        .map(|(id, block)| Message::Ai(AiMessage::Run(id, block, step)))
+        .into_iter()
+        .collect()
+}
+
+/// Run pressed again, where it asks first.
+fn sure(app: &App, step: usize) -> Vec<Message> {
+    open_answer(app)
+        .map(|(id, block)| Message::Ai(AiMessage::RunAnyway(id, block, step)))
+        .into_iter()
+        .collect()
+}
+
+/// Run all pressed in the open answer.
+fn all(app: &App) -> Vec<Message> {
+    open_answer(app)
+        .map(|(id, block)| Message::Ai(AiMessage::RunAll(id, block)))
+        .into_iter()
+        .collect()
+}
+
+fn open_answer(app: &App) -> Option<(session::SessionId, tero_term::BlockId)> {
+    let s = app.active_session()?;
+    Some((s.id, s.ai.open?))
 }
 
 /// The model of a screenshot run: written answers, at a model's pace.
@@ -907,16 +924,14 @@ pub fn demo_model() -> Arc<dyn Provider> {
 
 fn demo_answer(p: &Prompt) -> String {
     let asked = |words: &str| p.user.contains(words);
-    if asked("Request: What's using port 8080?") {
-        "sudo ss -ltnp 'sport = :8080'\nLists the program listening on port 8080."
-    } else if asked("Request: Free up disk space") {
-        "sudo rm -rf /var/cache/apt/archives\nDeletes every downloaded package file."
-    } else if asked("Request:") {
-        "pwd\nPrints the folder you are in."
-    } else if asked("Explain this:") {
-        "`systemctl` was asked to restart a service named `ngnix`, and this server has none by that name.\n\nThe web server's unit is `nginx`. Nothing was changed: the running service was not touched."
+    if asked("What is filling the disk?") {
+        "**Docker** holds most of it: the logs in `/var/lib/docker/containers` grew to 41 GB.\n\n| Folder | Size |\n| --- | --- |\n| /var/lib/docker/containers | 41 GB |\n| /var/lib/docker/overlay2 | 18 GB |\n| /var/log/journal | 3.9 GB |\n\nLook first, then clear what isn't used:\n\n```sh\ndf -h /\n```\n\n```sh\nsudo journalctl --vacuum-size=500M\n```\n\n```sh\ndocker system prune -a --volumes\n```"
+    } else if asked("Is the web server up?") {
+        "These look at nginx without changing anything:\n\n1. whether it runs\n2. whether its configuration is valid\n3. what listens on the web ports\n\n```sh\nsystemctl status nginx\n```\n\n```sh\nnginx -t\n```\n\n```sh\nss -ltnp\n```"
+    } else if asked("Explain") {
+        "This is the last hour on **api-prod-01**:\n\n- `ngnix` was a typing mistake for `nginx`; the service itself was never down\n- `migrate.sh` stopped because PostgreSQL at `10.0.4.12` refused the connection, so **no migration ran**"
     } else {
-        "The service is called nginx; \"ngnix\" swaps two letters, so systemd found no unit by that name.\nsudo systemctl restart nginx\nRestarts the nginx web server."
+        "The service is called `nginx`. `ngnix` swaps two letters, so systemd found no unit by that name.\n\n```sh\nsudo systemctl restart nginx\n```"
     }
     .to_owned()
 }

@@ -120,6 +120,8 @@ pub enum Message {
     ModelName(String),
     /// Show what is sent to a cloud model first, or don't.
     PreviewCloud(bool),
+    /// Whether shells are asked to say how their commands end.
+    ShellReports(bool),
     /// The API key, as it is typed.
     Key(String),
     ShowKey(bool),
@@ -197,6 +199,7 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
             }
         }
         Message::ModelName(m) => next.ai.set_model(m),
+        Message::ShellReports(on) => next.ai.shell_reports = on,
         Message::PreviewCloud(on) => next.ai.preview_cloud = on,
         Message::Key(k) => {
             state.key = k;
@@ -339,7 +342,7 @@ fn ai_section<'a>(state: &'a State, set: &'a AiSettings, ai: Ai) -> Element<'a, 
         [setting_row(
             "AI assistance",
             Some(
-                "Explain output, fix failed commands and ask for commands. Nothing runs without you.",
+                "Ask at the prompt, explain output and fix what fails. Nothing runs until you press Run.",
             ),
             switch(set.enabled, Message::Assist),
         )],
@@ -350,6 +353,16 @@ fn ai_section<'a>(state: &'a State, set: &'a AiSettings, ai: Ai) -> Element<'a, 
     column![
         main,
         settings_group("Model", model_rows(state, set, ai)),
+        settings_group(
+            "Shell",
+            [setting_row(
+                "Shells report their commands",
+                Some(
+                    "How each command ended and its folder, for new sessions. Nothing is saved on the server.",
+                ),
+                switch(set.shell_reports, Message::ShellReports),
+            )],
+        ),
         settings_group("Privacy", privacy_rows(set, ai)),
     ]
     .spacing(tokens::form::GROUP_GAP)
@@ -508,7 +521,7 @@ fn privacy_rows<'a>(set: &AiSettings, ai: Ai) -> Vec<Element<'a, Message>> {
     if set.leaves_network() {
         rows.push(setting_row(
             "Show what's sent to cloud models",
-            Some("See the exact text, with secrets masked, before it goes."),
+            Some("Once per session, and when something new goes with a question."),
             switch(set.preview_cloud, Message::PreviewCloud),
         ));
     }

@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod ai_inline;
 mod brand_study;
 mod components;
 mod connecting;

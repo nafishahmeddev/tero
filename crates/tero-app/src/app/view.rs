@@ -56,6 +56,7 @@ impl App {
             asking: self.asking(),
             ai_on: self.settings.ai.enabled,
             ai_t: self.ai.t,
+            ai_status: self.ai.status,
         }
     }
 

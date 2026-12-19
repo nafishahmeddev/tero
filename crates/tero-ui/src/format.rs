@@ -105,6 +105,20 @@ fn local(secs: u64, tz: &jiff::tz::TimeZone) -> Option<jiff::ZonedDateTime> {
     Some(t.to_zoned_datetime(tz.clone()))
 }
 
+/// "0.12 s", "1.4 s", "12 s".
+pub fn seconds(d: std::time::Duration) -> String {
+    let s = d.as_secs_f32();
+    if s < 0.05 {
+        "under 0.1 s".to_owned()
+    } else if s < 1.0 {
+        format!("{s:.2} s")
+    } else if s < 10.0 {
+        format!("{s:.1} s")
+    } else {
+        format!("{s:.0} s")
+    }
+}
+
 /// How long something lasted: `40 s`, `12 min`, `1 h 4 min`, `3 d 2 h`.
 pub fn span(secs: u64) -> String {
     match secs {
@@ -168,6 +182,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn short_times_say_more_digits() {
+        use std::time::Duration;
+        assert_eq!(seconds(Duration::from_millis(4)), "under 0.1 s");
+        assert_eq!(seconds(Duration::from_millis(120)), "0.12 s");
+        assert_eq!(seconds(Duration::from_millis(1400)), "1.4 s");
+        assert_eq!(seconds(Duration::from_secs(12)), "12 s");
+    }
 
     #[test]
     fn middle_ellipsis_keeps_both_ends() {

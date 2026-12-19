@@ -405,8 +405,9 @@ impl App {
         };
         let (host, runs_tunnels) = (s.host, s.tunnels);
         let (cols, rows) = (s.terminal.columns(), s.terminal.lines());
+        let reports = self.reports(host);
         let Some(host_id) = host else {
-            return Task::perform(net::open_local(cols, rows), move |r| {
+            return Task::perform(net::open_local(cols, rows, reports), move |r| {
                 Message::Session(id, session::Message::Connected(r.map(Transport::Local)))
             });
         };
@@ -418,9 +419,12 @@ impl App {
             host_id,
             self.secrets.clone(),
             Arc::new(UiVerifier(tx)),
-            (cols, rows),
             steps,
-            runs_tunnels,
+            net::Opens {
+                size: (cols, rows),
+                tunnels: runs_tunnels,
+                reports,
+            },
         );
         Task::batch([
             Task::run(net::receiver_stream(step_rx), move |step| {
@@ -447,7 +451,7 @@ impl App {
     /// Close one session; its pane goes, and the tab with it if it was the last.
     pub(super) fn close_session(&mut self, id: SessionId) {
         self.log_end(id, None);
-        self.close_block(id);
+        self.session_gone_ai(id);
         self.tabs.remove_session(id);
         let Some(pos) = self.sessions.iter().position(|s| s.id == id) else {
             return;
@@ -482,6 +486,8 @@ impl App {
                 {
                     let _ = s.apply(session::Message::Input(bytes.clone()));
                 }
+                // What is typed there must be seen there.
+                self.close_ask(other);
             }
         }
         match &msg {
@@ -494,10 +500,12 @@ impl App {
             }
             session::Message::Shell(ShellEvent::Exit(_)) => {
                 self.log_end(id, None);
-                self.session_ended_ai(id);
+                self.session_gone_ai(id);
             }
-            // The find bar takes the block's place.
-            session::Message::Find(session::Find::Open) => self.close_block(id),
+            // One field has the keyboard: the find bar's.
+            session::Message::Find(session::Find::Open) => {
+                self.close_ask(id);
+            }
             _ => {}
         }
         match &msg {
@@ -507,6 +515,7 @@ impl App {
                         Message::Session(id, session::Message::Shell(ev))
                     });
                 }
+                task = Task::batch([task, self.session_up_ai()]);
                 if let Some(live) = link.ssh() {
                     self.remember_os(id, live.os);
                     task = Task::batch([task, self.signed_in(id)]);
@@ -536,6 +545,7 @@ impl App {
             task = Task::batch([task, self.sign_in_failed(id, host)]);
         }
         let finished_selection = matches!(msg, session::Message::Select(Select::Finish));
+        let pressed = matches!(msg, session::Message::Select(Select::Start { .. }));
         let copy_on_select = self.settings.terminal.copy_on_select;
         if let Some(s) = self.session_mut(id) {
             let follow = s.apply(msg).map(move |m| Message::Session(id, m));
@@ -543,7 +553,12 @@ impl App {
                 Some(text) if finished_selection && copy_on_select => iced::clipboard::write(text),
                 _ => Task::none(),
             };
-            return Task::batch([task, follow, copy]);
+            let asking = if pressed {
+                self.keep_asking(id)
+            } else {
+                Task::none()
+            };
+            return Task::batch([task, follow, copy, self.after_shell(id), asking]);
         }
         task
     }

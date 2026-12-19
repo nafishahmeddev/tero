@@ -287,20 +287,39 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn the_real_model_answers() {
-        use crate::{CancelToken, Event, HostFacts, Source, Task, prepare};
+        use crate::{CancelToken, Event, HostFacts, Ran, Source, Task, TaskKind, prepare};
         println!("{:?}", OnDevice.availability().await);
-        let task = Task::Ask {
-            words: prepare("show free disk space", Source::Line, Default::default()).expect("p"),
-            host: HostFacts {
-                label: "test".into(),
-                os: Some("Ubuntu".into()),
-                shell: Some("bash".into()),
-            },
+        let text = |s: &str| prepare(s, Source::Output, Default::default()).expect("text");
+        let host = HostFacts {
+            label: "web-1".into(),
+            os: Some("Ubuntu 24.04".into()),
+            shell: Some("bash".into()),
+            named: vec![],
         };
-        let events: Vec<Event> =
-            crate::run(std::sync::Arc::new(OnDevice), task, CancelToken::new())
-                .collect()
-                .await;
-        println!("{:#?}", events.last());
+        let mut fix = Task::new(TaskKind::Fix, text("Why did this fail?"), host.clone());
+        fix.ran = vec![Ran {
+            command: Some(text("sudo systemctl restart ngnix")),
+            output: Some(text(
+                "Failed to restart ngnix.service: Unit ngnix.service not found.",
+            )),
+            exit: Some(5),
+        }];
+        let mut explain = Task::new(TaskKind::Explain, text("Explain 1 line"), host.clone());
+        explain.selection = Some(text("12:04:55 ERROR upstream timed out: billing-svc"));
+        let ask = Task::new(TaskKind::Ask, text("show free disk space"), host);
+        for task in [ask, fix, explain] {
+            let start = std::time::Instant::now();
+            let mut events = crate::run(std::sync::Arc::new(OnDevice), task, CancelToken::new());
+            let mut first = None;
+            while let Some(e) = events.next().await {
+                match e {
+                    Event::Started => {}
+                    Event::Text(_) => {
+                        first.get_or_insert(start.elapsed());
+                    }
+                    end => println!("first {first:?}, all {:?}\n{end:#?}", start.elapsed()),
+                }
+            }
+        }
     }
 }

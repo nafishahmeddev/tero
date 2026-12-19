@@ -9,12 +9,9 @@ pub enum Class {
     Transparent,
     /// Window background.
     App,
-    /// An AI block (the Ask bar, an answer): a card under the terminal,
-    /// ringed in the accent while it has the keyboard, as a field is.
-    AiBlock {
-        focused: bool,
-    },
-    /// The lit segment of a working AI block's progress line.
+    /// An AI answer between a terminal's lines.
+    AiBand,
+    /// The lit segment of a working answer's progress line.
     AiProgress,
     /// Sidebar / secondary panels.
     Panel,
@@ -118,16 +115,9 @@ impl Catalog for Theme {
         let bg = |col: Color| Some(Background::Color(col));
         match class {
             Class::Transparent => Style::default(),
-            Class::AiBlock { focused } => Style {
-                background: bg(c.surface_2),
+            Class::AiBand => Style {
+                background: bg(c.band),
                 text_color: Some(c.text),
-                border: border::rounded(radius::LG)
-                    .color(if *focused {
-                        c.accent.solid
-                    } else {
-                        c.border_subtle
-                    })
-                    .width(1),
                 ..Style::default()
             },
             Class::AiProgress => Style {

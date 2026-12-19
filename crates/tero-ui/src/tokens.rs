@@ -137,6 +137,34 @@ pub mod text {
     pub const TERMINAL_LINE_HEIGHT: f32 = 1.3;
 }
 
+/// A model's answer (`components::markdown`).
+pub mod prose {
+    /// The line through struck text.
+    pub const STRIKE: f32 = 1.0;
+    /// From a list's mark to its text.
+    pub const INDENT: f32 = 20.0;
+    /// The line beside a quote.
+    pub const QUOTE: f32 = 2.0;
+    /// Around a table row's hairline.
+    pub const ROW: f32 = 6.0;
+    /// The longest line read comfortably, about 90 letters.
+    pub const MEASURE: f32 = 720.0;
+    /// Inside a suggested command's well: its buttons carry the room.
+    pub const COMMAND: iced::Padding = iced::Padding {
+        top: 6.0,
+        right: 8.0,
+        bottom: 6.0,
+        left: 12.0,
+    };
+    /// Inside a code well: its actions line carries the room at the top.
+    pub const CODE: iced::Padding = iced::Padding {
+        top: 4.0,
+        right: 8.0,
+        bottom: 12.0,
+        left: 12.0,
+    };
+}
+
 /// Icon sizes.
 ///
 /// Icons are Lucide line drawings. A line drawing reads larger than a
@@ -512,6 +540,8 @@ pub mod list {
 }
 
 pub mod inset {
+    /// For a field that stands on a line of text.
+    pub const NONE: f32 = 0.0;
     /// Inside a field: text centred in [`super::control::FIELD`].
     pub const FIELD: [f32; 2] = [7.0, 12.0];
     pub const ROW: [f32; 2] = [6.0, 12.0];

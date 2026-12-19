@@ -1,6 +1,7 @@
 //! A shell on this computer, in a PTY: the same [`Shell`] an SSH channel
 //! gives, so a local tab is drawn and driven like any session.
-use crate::shell::{Shell, ShellEvent, ShellInput};
+use crate::shell::{Reports, Shell, ShellEvent, ShellInput};
+use crate::start;
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{self, Options, Pty, Shell as Program};
 use anyhow::{Context, Result};
@@ -25,8 +26,28 @@ fn size(cols: u16, rows: u16) -> WindowSize {
 
 /// The user's login shell in their home folder, as Terminal.app opens it.
 /// Must run inside a tokio runtime.
-pub fn spawn(cols: u16, rows: u16) -> Result<Shell> {
-    let mut env = HashMap::new();
+///
+/// One that can't be asked to report starts plainly.
+pub fn spawn(cols: u16, rows: u16, reports: Reports) -> Result<Shell> {
+    let shell = login_shell();
+    let (args, mut env) = match reports {
+        Reports::Commands => {
+            let tero = crate::home::Home::current().ok();
+            let zsh = tero.and_then(|h| start::zsh_dir(&h.dir).ok());
+            start::here(&shell, zsh.as_deref())
+        }
+        Reports::Nothing => (vec!["-l".to_owned()], HashMap::new()),
+    };
+    run(shell, args, &mut env, cols, rows)
+}
+
+fn run(
+    shell: String,
+    args: Vec<String>,
+    env: &mut HashMap<String, String>,
+    cols: u16,
+    rows: u16,
+) -> Result<Shell> {
     // An app started from the Finder has no TERM; say what Tero speaks.
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
     env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
@@ -36,10 +57,10 @@ pub fn spawn(cols: u16, rows: u16) -> Result<Shell> {
         // default on macOS goes through `/usr/bin/login`, which is setuid
         // root: Tero could not hang it up, and closing a tab would wait on
         // it for ever.
-        shell: Some(Program::new(login_shell(), vec!["-l".to_owned()])),
+        shell: Some(Program::new(shell, args)),
         working_directory: directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()),
         drain_on_exit: false,
-        env,
+        env: std::mem::take(env),
     };
     let pty = tty::new(&options, size(cols, rows), 0).context("starting a local shell")?;
     // The PTY's end is already non-blocking; tokio waits for it.
@@ -220,7 +241,7 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let shell = rt.block_on(async { spawn(80, 24).unwrap() });
+            let shell = rt.block_on(async { spawn(80, 24, Reports::Nothing).unwrap() });
             // The task, and the PTY in it, are dropped with the runtime.
             drop(rt);
             drop(shell);
@@ -231,7 +252,7 @@ mod tests {
 
     #[tokio::test]
     async fn closing_a_local_shell_ends_it_without_waiting_for_ever() {
-        let mut shell = spawn(80, 24).unwrap();
+        let mut shell = spawn(80, 24, Reports::Nothing).unwrap();
         // Something running, as a shell usually has.
         shell
             .input
@@ -253,7 +274,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_local_shell_runs_commands_resizes_and_ends() {
-        let mut shell = spawn(80, 24).unwrap();
+        let mut shell = spawn(80, 24, Reports::Nothing).unwrap();
         shell
             .input
             .send(ShellInput::Data(b"echo tero-$((40+2))\n".to_vec()))
@@ -287,5 +308,35 @@ mod tests {
         })
         .await;
         assert_eq!(ended, Ok(true));
+    }
+
+    /// What `shell` prints when started to report and given `typed`.
+    async fn reported(shell: &str, zsh: Option<&std::path::Path>, typed: &str) -> String {
+        let (args, mut env) = start::here(shell, zsh);
+        let mut s = run(shell.to_owned(), args, &mut env, 80, 24).unwrap();
+        let mut seen = read_until(&mut s, "133;B").await;
+        s.input
+            .send(ShellInput::Data(typed.as_bytes().to_vec()))
+            .unwrap();
+        seen += &read_until(&mut s, "133;D;7").await;
+        seen
+    }
+
+    #[tokio::test]
+    async fn bash_and_zsh_report_each_command_and_how_it_ended() {
+        let tero = std::env::temp_dir().join(format!("tero-start-{}", std::process::id()));
+        let zsh = start::zsh_dir(&tero).unwrap();
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let seen = reported(shell, Some(&zsh), "sh -c 'exit 7'\n").await;
+            let at = |mark: &str| seen.find(mark).unwrap_or_else(|| panic!("{shell} {mark}"));
+            assert!(at("\x1b]7;file://") < at("\x1b]133;A"), "{shell}");
+            assert!(at("\x1b]133;A") < at("\x1b]133;B"), "{shell}");
+            assert!(at("\x1b]133;B") < at("\x1b]133;C"), "{shell}");
+            assert!(at("\x1b]133;C") < at("\x1b]133;D;7"), "{shell}");
+        }
+        std::fs::remove_dir_all(&tero).unwrap();
     }
 }

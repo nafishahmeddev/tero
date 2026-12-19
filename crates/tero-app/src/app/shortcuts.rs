@@ -3,7 +3,7 @@
 use super::{App, Message, Screen};
 use crate::keymap::{self, Action, Chord, Platform};
 use crate::screen::{hosts, settings};
-use crate::session::{self, Find, Zoom};
+use crate::session::{self, Find, Session, Zoom};
 use iced::{Task, keyboard};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,7 +102,7 @@ impl App {
             };
         }
         match s {
-            Shortcut::Enter => self.return_on_block(),
+            Shortcut::Enter => Task::none(),
             // A terminal types Esc (for the program in it); a field lets
             // go of the keyboard, and what holds the field closes too.
             Shortcut::EscapeTaken if self.typing_into().is_some() => Task::none(),
@@ -111,12 +111,6 @@ impl App {
                 let terminal = self.typing_into().is_some();
                 match keymap::resolve(Platform::CURRENT, chord, digit, terminal) {
                     Some(action) => self.on_action(action),
-                    // An answer is copied as a terminal's selection is.
-                    None if keymap::resolve(Platform::CURRENT, chord, digit, true)
-                        == Some(Action::Copy) =>
-                    {
-                        self.copy_from_block()
-                    }
                     None => Task::none(),
                 }
             }
@@ -132,7 +126,7 @@ impl App {
     }
 
     /// Esc: one layer at a time: what is in motion, then a menu, then
-    /// Settings, the find bar, an AI block, a path being typed, a pick of hosts, the
+    /// Settings, the find bar, a question to AI or its answer, a path being typed, a pick of hosts, the
     /// side pane.
     fn dismiss(&mut self) -> Task<Message> {
         // The top layer goes first, in the order the window stacks them:
@@ -159,10 +153,16 @@ impl App {
             let _ = self.on_session(id, session::Message::Find(Find::Close));
         } else if let Some(id) = self
             .active_session()
-            .filter(|s| self.screen == Screen::Sessions && s.ai.is_some())
+            .filter(|s| self.screen == Screen::Sessions && s.ai.asking())
             .map(|s| s.id)
         {
-            return self.escape_block(id);
+            self.close_ask(id);
+        } else if let Some(id) = self
+            .active_session()
+            .filter(|s| self.screen == Screen::Sessions && s.ai.takes_escape())
+            .map(|s| s.id)
+        {
+            return self.escape(id);
         } else if let Some(b) = self.sftp.as_mut().filter(|b| b.is_typing()) {
             let _ = b.update(crate::screen::files::Message::PathCancel);
         } else if self.screen == Screen::Hosts
@@ -238,12 +238,17 @@ impl App {
                 }
             }
             Action::Ask => return self.on_ai(super::AiMessage::Ask),
+            Action::Run => return self.on_ai(super::AiMessage::RunKey),
             Action::Copy => {
                 if let Some(text) = terminal
                     .and_then(|id| self.sessions.iter().find(|s| s.id == id))
-                    .and_then(|s| s.terminal.selection_text())
+                    .and_then(Session::selected)
                 {
                     return iced::clipboard::write(text);
+                }
+                // With nothing selected it is the open answer's.
+                if let Some(id) = terminal {
+                    return self.copy_answer(id);
                 }
             }
             Action::Paste => {

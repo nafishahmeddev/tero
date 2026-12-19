@@ -76,6 +76,21 @@ impl Prepared {
     pub fn lines_left_out(&self) -> usize {
         self.lines_left_out
     }
+    /// Cut to its last whole lines within `room` bytes.
+    pub(crate) fn keep_end(&mut self, room: usize) {
+        if self.text.len() <= room {
+            return;
+        }
+        let mut from = self.text.len() - room;
+        while !self.text.is_char_boundary(from) {
+            from += 1;
+        }
+        if let Some(n) = self.text[from..].find('\n') {
+            from += n + 1;
+        }
+        self.lines_left_out += self.text[..from].lines().count();
+        self.text.drain(..from);
+    }
     /// "Only the last 120 lines were sent.", when the text was cut.
     pub fn cut_note(&self, source: Source) -> Option<String> {
         if self.lines_left_out == 0 {

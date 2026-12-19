@@ -1,13 +1,17 @@
 //! Commands as the shell reports them: OSC 133 marks say where a prompt
-//! ends (`B`), a command starts (`C`) and how it ended (`D;status`).
-//! [`Watch`] follows them to know the last command that failed and what
-//! it printed. Without the marks it knows nothing, and it exists only
-//! while something asks for it ([`Terminal::watch`](crate::Terminal)).
-use crate::model::{GridSize, Listener};
+//! starts (`A`) and ends (`B`), a command starts (`C`) and how it ended
+//! (`D;status`); OSC 7 says the folder. [`Watch`] follows them to know
+//! what ran last, what it printed and whether it failed. For a shell
+//! that sends none, it goes by the screen ([`guess`](crate::guess)). It
+//! exists only while something asks for it
+//! ([`Terminal::watch`](crate::Terminal)).
+use crate::guess;
+use crate::model::{GridSize, Listener, Output};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{Handler, Processor};
+use std::collections::VecDeque;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -18,24 +22,37 @@ const OUTPUT_KEPT: usize = 64 * 1024;
 /// Interrupted (Ctrl+C) and suspended (Ctrl+Z): the person's own doing.
 const BY_HAND: [i32; 2] = [130, 148];
 
-/// A command that ended with an error.
+/// How many of the last commands are remembered.
+const REMEMBERED: usize = 6;
+
+/// A command that ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Failure {
-    /// The line as typed, when the shell's marks gave it.
+pub struct Ran {
+    /// Counts up from 1 in each session.
+    pub number: u64,
+    /// The line as typed, when it is known.
     pub command: Option<String>,
     /// The end of what it printed, as bytes off the wire.
     pub output: Vec<u8>,
-    pub exit: i32,
+    /// Its exit code, when the shell said it.
+    pub exit: Option<i32>,
+    /// How it failed, in a few words, if it did: "Exit 5",
+    /// "Command not found".
+    pub failed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Mark {
+    /// A prompt is about to be drawn.
+    Prompt,
     /// The prompt is drawn; typing starts here.
     Input,
     /// The command started, with its line when the shell says it.
     Started(Option<String>),
     /// The command ended, with its status when the shell says it.
     Ended(Option<i32>),
+    /// The folder the shell is in.
+    Folder(String),
 }
 
 /// Finds marks in the shell's bytes, across however they are cut up.
@@ -117,11 +134,16 @@ impl Scanner {
 
 /// The mark an OSC string holds, if it is one.
 fn read(body: &[u8]) -> Option<Mark> {
-    let mut parts = std::str::from_utf8(body).ok()?.split(';');
+    let body = std::str::from_utf8(body).ok()?;
+    if let Some(url) = body.strip_prefix("7;file://") {
+        return percent_decoded(&url[url.find('/')?..]).map(Mark::Folder);
+    }
+    let mut parts = body.split(';');
     if parts.next()? != "133" {
         return None;
     }
     match parts.next()? {
+        "A" => Some(Mark::Prompt),
         "B" => Some(Mark::Input),
         "C" => Some(Mark::Started(
             parts
@@ -197,30 +219,81 @@ impl Typed {
 
 #[derive(Default)]
 enum Stage {
-    /// Before any mark, or at a prompt being drawn.
+    /// Before any mark.
     #[default]
     Idle,
+    /// A prompt is being drawn; the line ends in it so far.
+    Prompting(usize),
     Typing(Box<Typed>),
     Running {
         command: Option<String>,
         output: Vec<u8>,
+        /// Told from the screen, not by the shell.
+        guessed: bool,
+        /// The end of the command may still be echoed.
+        echoes: bool,
     },
 }
 
-/// Follows a shell's commands by its marks.
+/// Whether a shell waits for a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prompt {
+    /// At its prompt, with nothing typed.
+    Empty,
+    /// Something is typed there.
+    Typed,
+    /// A program runs, or it can't be told.
+    Busy,
+}
+
+/// Follows a shell's commands.
 #[derive(Default)]
 pub(crate) struct Watch {
     scanner: Scanner,
     stage: Stage,
-    pub failed: Option<Failure>,
+    /// The shell reports its commands.
+    pub reports: bool,
+    /// Rows its prompt takes above the line that is typed on.
+    prompt_rows: usize,
+    pub folder: Option<String>,
+    /// The last command failed, and nobody dismissed it.
+    pub failed: bool,
+    /// The last commands that ended, oldest first.
+    pub ran: VecDeque<Ran>,
+    count: u64,
+}
+
+/// `command` as Return found it, with what of it was still to be echoed.
+fn whole(mut command: Option<String>, output: &[u8], echoes: bool) -> Option<String> {
+    if echoes && let Some(end) = output.iter().position(|b| *b == b'\n') {
+        let echo = String::from_utf8_lossy(&output[..end]);
+        let echo = echo.trim_end_matches('\r');
+        if let Some(c) = command
+            .as_mut()
+            .filter(|_| !echo.contains(char::is_control))
+        {
+            c.push_str(echo);
+        }
+    }
+    command
 }
 
 impl Watch {
+    /// Rows of the prompt above the cursor's line.
+    pub fn prompt_above(&self) -> usize {
+        match &self.stage {
+            Stage::Typing(_) => self.prompt_rows,
+            Stage::Prompting(rows) => *rows,
+            Stage::Idle | Stage::Running { .. } => 0,
+        }
+    }
+
     /// How much of `bytes` to draw next, and the mark it ends with.
     pub fn next(&mut self, bytes: &[u8]) -> (usize, Option<Mark>) {
         let (n, mark) = self.scanner.next(bytes);
         match &mut self.stage {
             Stage::Idle => {}
+            Stage::Prompting(rows) => *rows += bytes[..n].iter().filter(|b| **b == b'\n').count(),
             Stage::Typing(t) => t.parser.advance(&mut t.term, &bytes[..n]),
             Stage::Running { output, .. } => {
                 output.extend_from_slice(&bytes[..n]);
@@ -233,42 +306,151 @@ impl Watch {
     }
 
     /// A mark was reached, with the cursor at `column` of `columns`.
-    pub fn reached(&mut self, mark: Mark, column: usize, columns: usize) {
+    pub fn reached(&mut self, mark: Mark, column: usize, columns: usize) -> Option<Output> {
+        if let Mark::Folder(f) = mark {
+            self.folder = Some(f);
+            return None;
+        }
+        self.reports = true;
         match mark {
-            Mark::Input => self.stage = Stage::Typing(Box::new(Typed::at(column, columns))),
-            Mark::Started(told) => {
-                self.failed = None;
-                let typed = match &self.stage {
-                    Stage::Typing(t) => t.line(),
-                    _ => None,
-                };
-                self.stage = Stage::Running {
-                    command: told.or(typed),
-                    output: Vec::new(),
-                };
+            Mark::Folder(_) => None,
+            Mark::Prompt => {
+                self.stage = Stage::Prompting(0);
+                None
             }
-            Mark::Ended(exit) => {
-                // An end with no start is a prompt drawn again.
-                let Stage::Running {
-                    command,
-                    mut output,
-                } = std::mem::take(&mut self.stage)
-                else {
-                    return;
+            Mark::Input => {
+                self.prompt_rows = match &self.stage {
+                    Stage::Prompting(rows) => *rows,
+                    _ => 0,
                 };
-                keep_end(&mut output);
-                self.failed = exit
-                    .filter(|e| *e != 0 && !BY_HAND.contains(e))
-                    // Silent failures (a grep with no match) say nothing
-                    // there is to fix.
-                    .filter(|_| printed(&output))
-                    .map(|exit| Failure {
+                self.stage = Stage::Typing(Box::new(Typed::at(column, columns)));
+                None
+            }
+            Mark::Started(told) => {
+                let typed = match &self.stage {
+                    // Said twice: the shell had its own way to say it.
+                    Stage::Running { guessed: false, .. } => return None,
+                    Stage::Typing(t) => t.line(),
+                    // Return was pressed before the shell's first mark.
+                    Stage::Running {
                         command,
                         output,
-                        exit,
-                    });
+                        echoes,
+                        ..
+                    } => whole(command.clone(), output, *echoes),
+                    _ => None,
+                };
+                Some(self.start(told.or(typed), false, false))
             }
+            Mark::Ended(exit) => self.end(exit),
         }
+    }
+
+    fn start(&mut self, command: Option<String>, guessed: bool, echoes: bool) -> Output {
+        self.failed = false;
+        self.stage = Stage::Running {
+            command,
+            output: Vec::new(),
+            guessed,
+            echoes,
+        };
+        Output::Started
+    }
+
+    fn end(&mut self, exit: Option<i32>) -> Option<Output> {
+        // An end with no start is a prompt drawn again.
+        if !matches!(self.stage, Stage::Running { .. }) {
+            return None;
+        }
+        let Stage::Running {
+            command,
+            mut output,
+            guessed,
+            echoes,
+        } = std::mem::take(&mut self.stage)
+        else {
+            return None;
+        };
+        let command = whole(command, &output, echoes);
+        if guessed {
+            // The prompt that ended it is not its output.
+            let line = output.iter().rposition(|b| *b == b'\n');
+            output.truncate(line.map_or(0, |n| n + 1));
+        }
+        keep_end(&mut output);
+        let failed = match exit {
+            Some(0) => None,
+            Some(e) if BY_HAND.contains(&e) => None,
+            // Silent failures (a grep with no match) say nothing there
+            // is to fix.
+            Some(e) => printed(&output).then(|| format!("Exit {e}")),
+            None => command
+                .as_deref()
+                .and_then(|c| guess::error(c, &String::from_utf8_lossy(&output)))
+                .map(str::to_owned),
+        };
+        self.failed = failed.is_some();
+        self.count += 1;
+        if self.ran.len() == REMEMBERED {
+            self.ran.pop_front();
+        }
+        self.ran.push_back(Ran {
+            number: self.count,
+            command,
+            output,
+            exit,
+            failed,
+        });
+        Some(Output::Ended)
+    }
+
+    /// Return was pressed, for a shell that reports nothing. `line` is
+    /// the cursor's, up to it.
+    pub fn entered(&mut self, line: &str) -> Option<Output> {
+        if self.reports || !matches!(self.stage, Stage::Idle) {
+            return None;
+        }
+        let (_, command) = guess::typed(line)?;
+        Some(self.start(Some(command.to_owned()), true, true))
+    }
+
+    /// `command` is sent whole, with its Return.
+    pub fn sending(&mut self, command: &str) -> Option<Output> {
+        if self.reports || !matches!(self.stage, Stage::Idle) {
+            return None;
+        }
+        Some(self.start(Some(command.to_owned()), true, false))
+    }
+
+    /// All that came was drawn, and the cursor's line is `line`: whether
+    /// a command that was guessed at has ended.
+    pub fn drawn(&mut self, line: impl FnOnce() -> String) -> Option<Output> {
+        match &self.stage {
+            Stage::Running {
+                guessed: true,
+                output,
+                ..
+            } if output.contains(&b'\n') && guess::is_prompt(&line()) => self.end(None),
+            _ => None,
+        }
+    }
+
+    /// Whether the shell waits for a command, by its marks, or by the
+    /// cursor's `line` when it has none (or a shell in it has none).
+    pub fn prompt(&self, line: &str) -> Prompt {
+        match &self.stage {
+            Stage::Typing(t) if t.line().is_some() => Prompt::Typed,
+            Stage::Typing(_) => Prompt::Empty,
+            Stage::Prompting(_) => Prompt::Busy,
+            Stage::Idle | Stage::Running { .. } if guess::is_prompt(line) => Prompt::Empty,
+            Stage::Idle if guess::typed(line).is_some() => Prompt::Typed,
+            Stage::Idle | Stage::Running { .. } => Prompt::Busy,
+        }
+    }
+
+    /// The last command, if it failed.
+    pub fn failure(&self) -> Option<&Ran> {
+        self.ran.back().filter(|_| self.failed)
     }
 }
 
@@ -320,8 +502,21 @@ mod tests {
         run(&mut t, "ls nope", "ls: nope: No such file\r\n", ";2");
         let f = t.failed().expect("failed");
         assert_eq!(f.command.as_deref(), Some("ls nope"));
-        assert_eq!(f.exit, 2);
+        assert_eq!((f.exit, f.failed.as_deref()), (Some(2), Some("Exit 2")));
         assert!(String::from_utf8_lossy(&f.output).contains("No such file"));
+    }
+
+    #[test]
+    fn watched_from_the_middle_of_a_session_the_first_line_is_known() {
+        let mut t = Terminal::new(40, 6, Options::default());
+        t.feed(format!("{PROMPT}./migr").as_bytes());
+        t.watch(true);
+        // The end of the line is echoed after Return.
+        t.entered();
+        t.feed(b"ate.sh\r\n\x1b]133;C\x07refused\r\n\x1b]133;D;2\x07");
+        let f = t.failed().expect("failed");
+        assert_eq!(f.command.as_deref(), Some("./migrate.sh"));
+        assert_eq!(f.exit, Some(2));
     }
 
     #[test]
@@ -387,7 +582,7 @@ mod tests {
                 t.feed(piece);
             }
             let f = t.failed().expect("failed");
-            assert_eq!((f.command.as_deref(), f.exit), (Some("ls nope"), 2));
+            assert_eq!((f.command.as_deref(), f.exit), (Some("ls nope"), Some(2)));
         }
     }
 
@@ -398,6 +593,39 @@ mod tests {
         assert_eq!(
             t.failed().and_then(|f| f.command.as_deref()),
             Some("cat 'a b'")
+        );
+    }
+
+    #[test]
+    fn the_last_commands_are_remembered_with_the_folder() {
+        let mut t = watched();
+        assert!(!t.reports());
+        for i in 0..9 {
+            run(&mut t, &format!("echo {i}"), "x\r\n", ";0");
+        }
+        t.feed(b"\x1b]7;file://web-1/var/www%20x\x07");
+        assert!(t.reports());
+        assert_eq!(t.folder(), Some("/var/www x"));
+        let seen: Vec<_> = t.ran().filter_map(|r| r.command.as_deref()).collect();
+        assert_eq!(
+            seen,
+            ["echo 3", "echo 4", "echo 5", "echo 6", "echo 7", "echo 8"]
+        );
+        assert_eq!(t.ran().next_back().map(|r| r.number), Some(9));
+    }
+
+    #[test]
+    fn a_start_said_twice_is_one_command() {
+        let mut t = watched();
+        t.feed(format!("{PROMPT}ls nope\r\n").as_bytes());
+        assert_eq!(t.feed(b"\x1b]133;C\x07\x1b]133;C\x07"), [Output::Started]);
+        assert_eq!(
+            t.feed(b"nope\r\n\x1b]133;D;2\x07\x1b]133;D;2\x07"),
+            [Output::Ended]
+        );
+        assert_eq!(
+            t.failed().and_then(|f| f.command.as_deref()),
+            Some("ls nope")
         );
     }
 

@@ -23,6 +23,7 @@ pub mod sftp;
 pub mod shell;
 pub mod socks5;
 pub mod ssh_config;
+mod start;
 pub mod tunnel;
 
 pub use client::{

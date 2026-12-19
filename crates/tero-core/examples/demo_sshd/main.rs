@@ -12,12 +12,14 @@
 //! Listens on 127.0.0.1 only. Accepts any key or password; user `otp`
 //! then asks for a one-time code (424242), to show 2FA. The shell does
 //! not run anything: it prints a login banner, echoes what is typed and
-//! answers a few commands (`ls`, `git status`, `uptime`, `clear`) with
-//! fixed, coloured output. `uname`/os-release queries report Ubuntu.
+//! answers some commands with fixed, coloured output (`script.rs`). Asked
+//! to, it reports its commands as Tero has a real shell do; user `plain`
+//! gets a shell that doesn't. `uname`/os-release queries report Ubuntu.
 //!
 //! SFTP serves `--files <dir>` (default: `tero-demo-files` in the temp
 //! folder) as the server's disk, seeded with a small demo tree; sessions
 //! start in `/home/deploy`.
+mod script;
 mod sftp;
 
 use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
@@ -39,53 +41,6 @@ Last login: Tue Dec 16 21:04:11 2026 from 203.0.113.20\r\n";
 const OS_RELEASE: &str =
     "Linux\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nNAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n";
 
-/// What the demo shell prints for a line: each `;`-separated command in
-/// turn.
-fn answer(line: &str) -> String {
-    let mut out = String::new();
-    let (mut start, mut quoted) = (0, false);
-    for (i, c) in line.char_indices() {
-        match c {
-            '\'' => quoted = !quoted,
-            ';' if !quoted => {
-                out.push_str(&one(&line[start..i]));
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out + &one(&line[start..])
-}
-
-fn one(command: &str) -> String {
-    let command = command.trim();
-    let word = command.split_whitespace().next().unwrap_or("");
-    match word {
-        "" => String::new(),
-        "ls" | "ll" => "\x1b[1;34mapp\x1b[0m  \x1b[1;34mbackups\x1b[0m  \x1b[1;34mlogs\x1b[0m  \
-            \x1b[1;32mdeploy.sh\x1b[0m  docker-compose.yml  .env.example  README.md\r\n"
-            .into(),
-        "git" => " \x1b[31mM\x1b[0m app/server.ts\r\n \x1b[31mM\x1b[0m app/routes/hosts.ts\r\n\
-            \x1b[31m??\x1b[0m logs/\r\n"
-            .into(),
-        "uptime" => {
-            " 09:41:07 up 23 days,  4:12,  1 user,  load average: 0.08, 0.11, 0.09\r\n".into()
-        }
-        "uname" => "Linux 6.8.0-45-generic x86_64\r\n".into(),
-        "df" => "Filesystem      Size  Used Avail Use% Mounted on\r\n\
-            /dev/sda1        78G   32G   46G  41% /\r\n"
-            .into(),
-        "free" => "               total        used        free\r\n\
-            Mem:           7.7Gi       1.8Gi       4.1Gi\r\n"
-            .into(),
-        "whoami" => "deploy\r\n".into(),
-        "echo" => format!("{}\r\n", command.trim_start_matches("echo").trim()),
-        "printf" => "\x1b[1;34mtero\x1b[0m \x1b[32mok\x1b[0m\r\n".into(),
-        "clear" => "\x1b[2J\x1b[H".into(),
-        other => format!("{other}: not in this demo shell\r\n"),
-    }
-}
-
 #[derive(Default)]
 struct Demo {
     /// The folder SFTP serves as `/`.
@@ -97,6 +52,8 @@ struct Demo {
     /// Channels running the scripted shell; forwarded channels are piped
     /// elsewhere and must not be echoed.
     shells: std::collections::HashSet<ChannelId>,
+    /// The shell says where its commands begin and how they end.
+    reports: bool,
 }
 
 /// The code user `otp` signs in with after the first factor.
@@ -118,10 +75,28 @@ fn first_factor(user: &str) -> Auth {
 
 impl Demo {
     fn prompt(&self) -> String {
-        format!(
+        let prompt = format!(
             "\x1b[1;32m{}@api-prod-01\x1b[0m:\x1b[1;34m~/app\x1b[0m$ ",
             self.user
-        )
+        );
+        if self.reports {
+            format!("\x1b]7;file:///home/deploy/app\x07\x1b]133;A\x07{prompt}\x1b]133;B\x07")
+        } else {
+            prompt
+        }
+    }
+
+    /// What the line typed prints, up to the next prompt.
+    fn run(&mut self) -> String {
+        let line = std::mem::take(&mut self.line);
+        let (out, exit) = script::answer(&line);
+        let ran = self.reports && !line.trim().is_empty();
+        let (start, end) = if ran {
+            ("\x1b]133;C\x07", format!("\x1b]133;D;{exit}\x07"))
+        } else {
+            ("", String::new())
+        };
+        format!("\r\n{start}{out}{end}{}", self.prompt())
     }
 }
 
@@ -245,15 +220,28 @@ impl russh::server::Handler for Demo {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        session.channel_success(channel)?;
         let command = String::from_utf8_lossy(data);
-        let out = if command.starts_with("uname") {
-            OS_RELEASE.to_string()
+        // Tero asking for a shell that reports its commands.
+        if command.contains("133;T") {
+            if self.user == "plain" {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
+            session.channel_success(channel)?;
+            self.shells.insert(channel);
+            self.reports = true;
+            let first = format!("\x1b]133;T\x07{BANNER}{}", self.prompt());
+            session.data(channel, first.into_bytes())?;
+            return Ok(());
+        }
+        session.channel_success(channel)?;
+        let (out, exit) = if command.starts_with("uname") {
+            (OS_RELEASE.to_string(), 0)
         } else {
-            answer(&command)
+            script::answer(&command)
         };
         session.data(channel, out.into_bytes())?;
-        session.exit_status_request(channel, 0)?;
+        session.exit_status_request(channel, exit)?;
         session.eof(channel)?;
         session.close(channel)?;
         Ok(())
@@ -272,10 +260,7 @@ impl russh::server::Handler for Demo {
         for &b in data {
             match b {
                 b'\r' | b'\n' => {
-                    out.push_str("\r\n");
-                    out.push_str(&answer(&self.line));
-                    out.push_str(&self.prompt());
-                    self.line.clear();
+                    out.push_str(&self.run());
                 }
                 0x7f | 0x08 => {
                     if self.line.pop().is_some() {

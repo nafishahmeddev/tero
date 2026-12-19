@@ -8,6 +8,7 @@ use iced::{Length, alignment};
 use std::fmt;
 use tero_ai::AiPolicy;
 use tero_core::appearance::{LookOverride, TerminalLook};
+use tero_core::model::asks_in;
 use tero_core::{Auth, Host, Safe};
 use tero_ui::components::{
     Button, SidePane, TextField, TileSize, add_tags, form_section, form_setting, inline_field,
@@ -52,6 +53,9 @@ pub struct Form {
     pub appearance: LookOverride,
     /// Whether its output may go to AI.
     pub ai: AiPolicy,
+    /// See [`Host::ai_asks`].
+    pub ai_asks: Option<bool>,
+    pub plain_shell: bool,
     pub id: Option<Uuid>,
     pub label: String,
     pub hostname: String,
@@ -86,6 +90,11 @@ pub enum Message {
     Look(LookEdit),
     /// Keep this host's output from AI, or let it go there.
     NeverSend(bool),
+    /// Ask before every command AI suggests runs here, or only before
+    /// one that can do harm.
+    AsksBeforeRun(bool),
+    /// Whether its shell is asked to report its commands.
+    ShellReports(bool),
     /// Save a new host; `connect` opens a session to it too.
     Create {
         connect: bool,
@@ -124,6 +133,8 @@ impl Form {
             page: Page::Connection,
             appearance: LookOverride::default(),
             ai: AiPolicy::Allow,
+            ai_asks: None,
+            plain_shell: false,
             id: None,
             label: String::new(),
             hostname: String::new(),
@@ -163,6 +174,8 @@ impl Form {
             error: None,
             base: Some(h.clone()),
             ai: h.ai,
+            ai_asks: h.ai_asks,
+            plain_shell: h.plain_shell,
         }
     }
 
@@ -211,6 +224,8 @@ impl Form {
         host.tags = tags;
         host.appearance = self.appearance.clone();
         host.ai = self.ai;
+        host.ai_asks = self.ai_asks;
+        host.plain_shell = self.plain_shell;
         Ok(host)
     }
 }
@@ -254,6 +269,12 @@ pub fn update(form: &mut Form, msg: Message) -> Action {
                 AiPolicy::Allow
             }
         }
+        Message::AsksBeforeRun(on) => {
+            // As its group says is not a choice of its own: it follows
+            // when the group changes.
+            form.ai_asks = (on != asks_in(Some(&form.group))).then_some(on);
+        }
+        Message::ShellReports(on) => form.plain_shell = !on,
         Message::Look(edit) => edit.apply_to(&mut form.appearance),
         Message::Close => return Action::Close,
         Message::Menu(at) => {
@@ -478,14 +499,33 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe) -> Element<'a, Message> {
         select(jumps, selected_jump, Message::Jump).width(Length::Fill),
     );
     let mut sections = column![address, general, ssh, jump].spacing(tokens::form::GROUP_GAP);
-    sections = sections.push(form_section(
-        Some("AI"),
-        form_setting(
-            "Never send to AI",
-            Some("This host's output stays out of Explain, Suggest a fix and Ask."),
-            switch(form.ai == AiPolicy::NeverSend, Message::NeverSend),
-        ),
-    ));
+    let never = form.ai == AiPolicy::NeverSend;
+    let mut ai = column![form_setting(
+        "Never send to AI",
+        Some("Nothing from this host reaches a model."),
+        switch(never, Message::NeverSend),
+    )]
+    .spacing(tokens::form::FIELD_GAP);
+    // What follows matters only to a host AI works with.
+    if !never {
+        let by_group = asks_in(Some(&form.group));
+        ai = ai
+            .push(form_setting(
+                "Ask before every run",
+                Some(if by_group {
+                    "On by itself for the Production group."
+                } else {
+                    "Otherwise only commands that can do harm ask."
+                }),
+                switch(form.ai_asks.unwrap_or(by_group), Message::AsksBeforeRun),
+            ))
+            .push(form_setting(
+                "Shell reports its commands",
+                Some("Turn off if this host's shell doesn't start properly."),
+                switch(!form.plain_shell, Message::ShellReports),
+            ));
+    }
+    sections = sections.push(form_section(Some("AI"), ai));
     if let Some(base) = form.base.as_ref().filter(|h| !h.tunnels.is_empty()) {
         sections = sections.push(form_section(
             Some("Port forwarding"),
@@ -513,5 +553,23 @@ mod tests {
             Action::Changed(_)
         ));
         assert!(form.error.is_none());
+    }
+
+    #[test]
+    fn the_ai_switches_are_kept_and_asking_follows_the_group_until_set() {
+        let mut form = Form::edit(&Host::new("web", "10.0.0.1", "deploy"));
+        let kept = |form: &mut Form, m| match update(form, m) {
+            Action::Changed(h) => h,
+            _ => panic!("not kept"),
+        };
+        let h = kept(&mut form, Message::Group("Production".into()));
+        assert_eq!((h.ai_asks, h.asks_before_run()), (None, true));
+        let h = kept(&mut form, Message::AsksBeforeRun(false));
+        assert!(!h.asks_before_run());
+        // Set back to what the group says, it follows the group again.
+        let h = kept(&mut form, Message::AsksBeforeRun(true));
+        assert_eq!(h.ai_asks, None);
+        let h = kept(&mut form, Message::NeverSend(true));
+        assert_eq!(h.ai, tero_ai::AiPolicy::NeverSend);
     }
 }

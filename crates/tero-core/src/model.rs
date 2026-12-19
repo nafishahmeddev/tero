@@ -37,13 +37,28 @@ pub struct Host {
     /// Whether this host's output may go to AI; only "never" is saved.
     #[serde(default, skip_serializing_if = "AiPolicy::is_allow")]
     pub ai: AiPolicy,
+    /// Whether every command AI suggests asks before it runs here;
+    /// `None`: as its group says ([`Host::asks_before_run`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_asks: Option<bool>,
+    /// Its shell is started plainly, not asked to say how commands end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_shell: bool,
 }
+
+/// The group whose hosts ask before every run unless told otherwise.
+pub const PRODUCTION: &str = "production";
 
 fn default_port() -> u16 {
     22
 }
 fn default_keepalive() -> u64 {
     30
+}
+
+/// Whether hosts in `group` ask before every run by themselves.
+pub fn asks_in(group: Option<&str>) -> bool {
+    group.is_some_and(|g| g.trim().eq_ignore_ascii_case(PRODUCTION))
 }
 
 impl Host {
@@ -67,7 +82,16 @@ impl Host {
             appearance: LookOverride::default(),
             os: None,
             ai: AiPolicy::Allow,
+            ai_asks: None,
+            plain_shell: false,
         }
+    }
+
+    /// Whether a suggested command asks before it runs here, even one
+    /// that only reads.
+    pub fn asks_before_run(&self) -> bool {
+        self.ai_asks
+            .unwrap_or_else(|| asks_in(self.group.as_deref()))
     }
 }
 
@@ -129,4 +153,24 @@ pub struct Snippet {
 pub struct Secrets {
     pub passwords: std::collections::HashMap<Uuid, String>,
     pub passphrases: std::collections::HashMap<Uuid, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_asks_before_a_run_as_its_group_says_unless_it_says_itself() {
+        let mut h = Host::new("web", "10.0.0.1", "deploy");
+        assert!(!h.asks_before_run());
+        h.group = Some(" production ".into());
+        assert!(h.asks_before_run());
+        h.ai_asks = Some(false);
+        assert!(!h.asks_before_run());
+        h.group = Some("Product".into());
+        h.ai_asks = None;
+        assert!(!h.asks_before_run());
+        h.ai_asks = Some(true);
+        assert!(h.asks_before_run());
+    }
 }

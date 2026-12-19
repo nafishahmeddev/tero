@@ -1,9 +1,10 @@
-use crate::marks::{Failure, Watch};
+use crate::blocks::Blocks;
+use crate::marks::{Ran, Watch};
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use std::sync::{Arc, Mutex};
 
@@ -47,6 +48,10 @@ pub enum Output {
     Title(String),
     /// Program rang the bell.
     Bell,
+    /// A command started.
+    Started,
+    /// It ended: the last of [`Terminal::ran`].
+    Ended,
 }
 
 /// How a selection grows from where the pointer went down.
@@ -60,19 +65,20 @@ pub enum SelectKind {
     Lines,
 }
 
-/// A change to the text selection, in visible-screen cell coordinates.
+/// A change to the text selection. Line 0 is the top of the shell's
+/// screen; those above it, in the scrollback, are negative.
 /// `right_half` says whether the pointer is on the right half of the cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Select {
     Start {
         column: u16,
-        line: u16,
+        line: i32,
         right_half: bool,
         kind: SelectKind,
     },
     Extend {
         column: u16,
-        line: u16,
+        line: i32,
         right_half: bool,
     },
     /// The pointer was released: the selection is complete.
@@ -131,7 +137,9 @@ pub struct Terminal {
     events: Listener,
     size: GridSize,
     /// Follows the shell's commands, while asked to.
-    watch: Option<Watch>,
+    pub(crate) watch: Option<Watch>,
+    pub(crate) blocks: Blocks,
+    scrollback: usize,
 }
 
 impl Terminal {
@@ -147,16 +155,23 @@ impl Terminal {
             events,
             size,
             watch: None,
+            blocks: Blocks::default(),
+            scrollback: options.scrollback,
         }
     }
 
     /// Apply changed preferences to a running terminal.
     pub fn set_options(&mut self, options: Options) {
+        let held = self.hold();
         self.term.set_options(options.config());
+        self.scrollback = options.scrollback;
+        self.keep(held);
     }
 
     /// Feed bytes received from the remote shell.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Output> {
+        let held = self.hold();
+        let mut out = Vec::new();
         match &mut self.watch {
             None => self.parser.advance(&mut self.term, bytes),
             Some(watch) => {
@@ -166,13 +181,24 @@ impl Terminal {
                     self.parser.advance(&mut self.term, &rest[..n]);
                     if let Some(mark) = mark {
                         let column = self.term.grid().cursor.point.column.0;
-                        watch.reached(mark, column, self.size.columns);
+                        out.extend(watch.reached(mark, column, self.size.columns));
                     }
                     rest = &rest[n..];
                 }
             }
         }
-        self.drain()
+        self.keep(held);
+        if let Some(mut watch) = self.watch.take() {
+            out.extend(watch.drawn(|| self.line_to_cursor()));
+            self.watch = Some(watch);
+        }
+        out.extend(self.drain());
+        out
+    }
+
+    /// Lines of scrollback it keeps at most.
+    pub(crate) fn scrollback_kept(&self) -> usize {
+        self.scrollback
     }
 
     /// Follow the commands the shell reports (or stop, and forget them),
@@ -185,14 +211,29 @@ impl Terminal {
         }
     }
 
-    /// The last command, if it ended with an error and the shell said so.
-    pub fn failed(&self) -> Option<&Failure> {
-        self.watch.as_ref()?.failed.as_ref()
+    /// The last command, if it failed.
+    pub fn failed(&self) -> Option<&Ran> {
+        self.watch.as_ref()?.failure()
+    }
+
+    /// The last commands that ended, oldest first.
+    pub fn ran(&self) -> impl DoubleEndedIterator<Item = &Ran> {
+        self.watch.iter().flat_map(|w| w.ran.iter())
+    }
+
+    /// The folder the shell said it is in.
+    pub fn folder(&self) -> Option<&str> {
+        self.watch.as_ref()?.folder.as_deref()
+    }
+
+    /// Whether the shell reports its commands, with their exit codes.
+    pub fn reports(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.reports)
     }
 
     pub fn dismiss_failed(&mut self) {
         if let Some(w) = &mut self.watch {
-            w.failed = None;
+            w.failed = false;
         }
     }
 
@@ -228,8 +269,10 @@ impl Terminal {
         if size == self.size {
             return false;
         }
+        let held = self.hold();
         self.size = size;
         self.term.resize(size);
+        self.keep(held);
         true
     }
 
@@ -243,27 +286,27 @@ impl Terminal {
 
     /// Scroll the viewport through history (positive = up).
     pub fn scroll(&mut self, lines: i32) {
-        self.term.scroll_display(Scroll::Delta(lines));
+        self.scroll_up_to(self.scrolled() + lines as f32);
     }
 
     /// Jump to the oldest line kept.
     pub fn scroll_to_top(&mut self) {
-        self.term.scroll_display(Scroll::Top);
+        self.scroll_up_to(f32::INFINITY);
     }
 
     /// Jump back to the live bottom of the output.
     pub fn scroll_to_bottom(&mut self) {
-        self.term.scroll_display(Scroll::Bottom);
+        self.scroll_up_to(0.0);
     }
 
     /// Start, extend or clear the selection. The selection follows the text
     /// as it scrolls.
     pub fn select(&mut self, change: Select) {
-        let offset = self.term.grid().display_offset();
-        let at = |column: u16, line: u16| {
+        let first = -(self.scrollback_len() as i32);
+        let at = |column: u16, line: i32| {
             let column = (column as usize).min(self.size.columns - 1);
-            let line = (line as usize).min(self.size.lines - 1);
-            viewport_to_point(offset, Point::new(line, Column(column)))
+            let line = line.clamp(first, self.size.lines as i32 - 1);
+            Point::new(Line(line), Column(column))
         };
         let side = |right: bool| if right { Side::Right } else { Side::Left };
         match change {
@@ -337,6 +380,7 @@ impl Terminal {
     /// its screen; only the scrollback goes.
     pub fn clear_scrollback(&mut self) {
         use alacritty_terminal::vte::ansi::{ClearMode, Handler};
+        let held = self.hold();
         if !self.mode().contains(TermMode::ALT_SCREEN) {
             let above = self.term.grid().cursor.point.line.0.max(0) as usize;
             if above > 0 {
@@ -345,8 +389,9 @@ impl Terminal {
             }
         }
         self.term.clear_screen(ClearMode::Saved);
-        self.term.scroll_display(Scroll::Bottom);
         self.term.selection = None;
+        self.keep(held);
+        self.scroll_up_to(0.0);
     }
 
     /// Lines kept above the screen.
@@ -399,7 +444,8 @@ impl Terminal {
         let mut found = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
         found.update(*m.end(), Side::Right);
         self.term.selection = Some(found);
-        self.term.scroll_to_point(*m.start());
+        let up = self.flow().showing(m.start().line.0, self.scrolled());
+        self.scroll_up_to(up);
         true
     }
 

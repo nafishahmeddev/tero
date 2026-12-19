@@ -7,7 +7,7 @@ use std::time::Duration;
 use tero_core::client::AuthError;
 use tero_core::model::{Secrets, Tunnel};
 use tero_core::os::{DETECT_COMMAND, Os};
-use tero_core::shell::{ShellEvent, ShellInput};
+use tero_core::shell::{Reports, ShellEvent, ShellInput};
 use tero_core::tunnel::TunnelHandle;
 use tero_core::{Challenge, Connection, HostKeyDecision, HostKeyVerifier, Safe};
 use tokio::sync::{mpsc, oneshot};
@@ -144,11 +144,21 @@ impl fmt::Debug for Local {
     }
 }
 
+#[cfg(test)]
+impl Local {
+    /// A shell that only keeps what it is sent.
+    pub fn fake() -> (Self, mpsc::UnboundedReceiver<ShellInput>) {
+        let (input, sent) = mpsc::unbounded_channel();
+        let events = Arc::new(Mutex::new(None));
+        (Self { input, events }, sent)
+    }
+}
+
 /// Start the user's shell here, `cols` × `rows`.
-pub async fn open_local(cols: u16, rows: u16) -> Result<Local, ConnectError> {
+pub async fn open_local(cols: u16, rows: u16, reports: Reports) -> Result<Local, ConnectError> {
     #[cfg(unix)]
     {
-        let shell = tero_core::local::spawn(cols, rows)
+        let shell = tero_core::local::spawn(cols, rows, reports)
             .map_err(|e| ConnectError::Failed(format!("{e:#}")))?;
         Ok(Local {
             input: shell.input,
@@ -157,7 +167,7 @@ pub async fn open_local(cols: u16, rows: u16) -> Result<Local, ConnectError> {
     }
     #[cfg(not(unix))]
     {
-        let _ = (cols, rows);
+        let _ = (cols, rows, reports);
         Err(ConnectError::Failed(
             "A local terminal is not available on this system yet.".into(),
         ))
@@ -286,28 +296,41 @@ async fn connect_arc(
         .map_err(classify)
 }
 
-/// Connect, open a PTY shell `cols` × `rows` and, when `tunnels` (this
-/// is the host's first open session), start the host's saved tunnels.
+/// What to open once connected.
+pub struct Opens {
+    /// The shell's columns and rows.
+    pub size: (u16, u16),
+    /// Start the host's saved tunnels too: this is its first session.
+    pub tunnels: bool,
+    /// What the shell is asked to report.
+    pub reports: Reports,
+}
+
+/// Connect, then open the shell and what else `opens` says.
 pub async fn open(
     safe: Safe,
     host: Uuid,
     secrets: Secrets,
     verifier: Arc<dyn HostKeyVerifier>,
-    (cols, rows): (u16, u16),
     steps: Steps,
-    tunnels: bool,
+    opens: Opens,
 ) -> Result<Live, ConnectError> {
     let conn = connect_arc(safe, host, secrets, verifier, &steps).await?;
     let _ = steps.send(Step::Shell);
     let shell = conn
-        .open_shell("xterm-256color", cols as u32, rows as u32)
+        .open_shell(
+            "xterm-256color",
+            u32::from(opens.size.0),
+            u32::from(opens.size.1),
+            opens.reports,
+        )
         .await
         .map_err(classify)?;
 
     let os = detect_os(&conn).await;
 
     let mut handles = Vec::new();
-    let specs = if tunnels {
+    let specs = if opens.tunnels {
         conn.host.tunnels.clone()
     } else {
         Vec::new()
@@ -416,7 +439,11 @@ mod tests {
     async fn a_local_terminal_is_a_transport_without_a_server() {
         use super::{Transport, open_local};
         use tero_core::shell::{ShellEvent, ShellInput};
-        let link = Transport::Local(open_local(80, 24).await.unwrap());
+        let link = Transport::Local(
+            open_local(80, 24, tero_core::shell::Reports::Nothing)
+                .await
+                .unwrap(),
+        );
         assert!(link.ssh().is_none());
         let mut events = link.take_events().unwrap();
         // The output is handed out once.

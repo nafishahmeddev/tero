@@ -31,6 +31,16 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Bytes of text a question may carry, so that it and its answer fit
+    /// the smallest model of the kind.
+    pub fn room(self) -> usize {
+        match self {
+            ProviderKind::OnDevice => 6 * 1024,
+            ProviderKind::LocalServer => 16 * 1024,
+            ProviderKind::Anthropic | ProviderKind::CloudCompatible => 64 * 1024,
+        }
+    }
+
     /// Whether text leaves this computer (the send preview is shown).
     pub fn is_cloud(self) -> bool {
         matches!(

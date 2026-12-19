@@ -70,7 +70,10 @@ async fn interactive_shell() {
     let c = tero_core::connect(&v, b, &Secrets::default(), Arc::new(TofuVerifier))
         .await
         .unwrap();
-    let mut sh = c.open_shell("xterm-256color", 80, 24).await.unwrap();
+    let mut sh = c
+        .open_shell("xterm-256color", 80, 24, tero_core::shell::Reports::Nothing)
+        .await
+        .unwrap();
     sh.input
         .send(ShellInput::Resize {
             cols: 120,

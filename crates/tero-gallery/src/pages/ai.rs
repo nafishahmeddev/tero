@@ -1,23 +1,23 @@
-//! AI v0.2 on mock data: the AI blocks in each of their states, motion
-//! as frames, and whole windows. Nothing here talks to a model.
+//! AI on mock data: the pieces in the terminal ([`super::ai_inline`]),
+//! then what is around them: menus, switches
+//! and Settings › AI. Nothing here talks to a model.
 use super::{demo, dialog};
 use crate::{Message, metrics};
 use iced::widget::{column, container, row, space};
 use iced::{Length, alignment};
 use std::rc::Rc;
 use tero_ui::components::{
-    AskBar, AskState, Button, CardAbout, CardBody, CardKind, ChromeBar, ChromeTab, CommandAnswer,
-    Destination, Exchange, MenuEntry, MenuItem, Risk, Size, Strip, StripView, TextField, ai_block,
-    ai_progress, attached, chrome_icon, chrome_toggle, failed_line, form_section, form_setting,
-    menu, pane_frame, risk_line, select, setting_row, settings_group, status, switch,
-    terminal_preview, thinking, typography,
+    Button, ChromeBar, ChromeTab, Destination, MenuEntry, MenuItem, Risk, Size, Strip, StripView,
+    TextField, ai_progress, chrome_icon, chrome_toggle, form_section, form_setting, menu,
+    pane_frame, risk_line, select, setting_row, settings_group, status, switch, terminal_preview,
+    typography,
 };
 use tero_ui::style::container::Class as Box_;
 use tero_ui::style::text::Class as TextClass;
 use tero_ui::{Element, Icon, OsMark, Theme, Tone, tokens};
 
 /// What the preview shows in place of a secret (the masking's mark).
-const MARK: &str = "‹secret›";
+pub(super) const MARK: &str = "‹secret›";
 
 /// The moment the still pictures show: the progress line mid-track, the
 /// shimmer part way over "Thinking".
@@ -30,7 +30,7 @@ const M: Option<usize> = Some(8);
 const R: Option<usize> = Some(1);
 const Y: Option<usize> = Some(3);
 
-type Seg = (&'static str, Option<usize>, bool);
+pub(super) type Seg = (&'static str, Option<usize>, bool);
 
 /// The shell's prompt, then `cmd`.
 macro_rules! prompt {
@@ -48,7 +48,6 @@ macro_rules! prompt {
 const STATUS: [Seg; 5] = prompt!("systemctl is-active api billing-svc");
 const DEPLOY: [Seg; 5] = prompt!("git log --oneline -3");
 const TAIL: [Seg; 5] = prompt!("tail -n 4 logs/api.log");
-const RESTART: [Seg; 5] = prompt!("sudo systemctl restart ngnix");
 const IDLE: [Seg; 5] = prompt!("");
 
 /// A session's terminal with some recent work in it.
@@ -95,36 +94,9 @@ fn work(theme: &Theme) -> Element<'static, Message> {
     )
 }
 
-/// A terminal whose last command failed.
-fn failed(theme: &Theme) -> Element<'static, Message> {
-    terminal_preview(
-        theme,
-        &[
-            &prompt!("sudo nginx -t"),
-            &[(
-                "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok",
-                None,
-                false,
-            )],
-            &[(
-                "nginx: configuration file /etc/nginx/nginx.conf test is successful",
-                None,
-                false,
-            )],
-            &RESTART,
-            &[(
-                "Failed to restart ngnix.service: Unit ngnix.service not found.",
-                None,
-                false,
-            )],
-            &IDLE,
-        ],
-    )
-}
-
 /// The title bar of a window with one session in front, AI on: the
 /// sparkle opens Ask and stays lit while an AI block is open.
-fn chrome(ai_open: bool) -> Element<'static, Message> {
+pub(super) fn chrome(ai_open: bool) -> Element<'static, Message> {
     let safe = ChromeTab::new("Personal", Message::Noop)
         .icon(Icon::Safe)
         .menu(|_| Message::Noop, false)
@@ -166,20 +138,11 @@ fn chrome(ai_open: bool) -> Element<'static, Message> {
     .into()
 }
 
-/// A whole window: the title bar, then the session: its terminal and,
-/// docked under it, what sits there (an AI block, the failed line).
-fn window(
-    terminal: Element<'static, Message>,
-    under: Option<Element<'static, Message>>,
-    ai_open: bool,
-) -> Element<'static, Message> {
-    let mut pane = column![pane_frame(terminal, true)].spacing(tokens::space::SM);
-    if let Some(u) = under {
-        pane = pane.push(u);
-    }
+/// A whole window: the title bar, then the session's terminal.
+fn window(terminal: Element<'static, Message>) -> Element<'static, Message> {
     container(column![
-        container(chrome(ai_open)).height(tokens::layout::CHROME_HEIGHT),
-        container(pane)
+        container(chrome(false)).height(tokens::layout::CHROME_HEIGHT),
+        container(pane_frame(terminal, true))
             .padding(tokens::space::MD)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -188,237 +151,6 @@ fn window(
     .height(Length::Fill)
     .class(Box_::App)
     .into()
-}
-
-fn restart_nginx() -> CommandAnswer<'static, Message> {
-    CommandAnswer {
-        line: "sudo systemctl restart nginx && systemctl status nginx --no-pager",
-        note: "Restarts nginx, then shows whether it is running again.",
-        risk: Risk::Changes,
-        reason: Some("Starts, stops or changes a service"),
-        on_put: Ok(Message::Noop),
-        on_copy: Message::Noop,
-        on_edit: Some(Message::Noop),
-    }
-}
-
-fn prune() -> CommandAnswer<'static, Message> {
-    CommandAnswer {
-        line: "docker system prune -a --volumes -f",
-        note: "Removes stopped containers, unused images, networks and volumes.",
-        risk: Risk::Danger,
-        reason: Some("Removes containers or their data for good"),
-        on_put: Ok(Message::Noop),
-        on_copy: Message::Noop,
-        on_edit: Some(Message::Noop),
-    }
-}
-
-fn listening() -> CommandAnswer<'static, Message> {
-    CommandAnswer {
-        line: "sudo lsof -iTCP:8080 -sTCP:LISTEN -n -P",
-        note: "Lists the program listening on port 8080, with its process id.",
-        risk: Risk::Safe,
-        reason: None,
-        on_put: Ok(Message::Noop),
-        on_copy: Message::Noop,
-        on_edit: Some(Message::Noop),
-    }
-}
-
-fn picks() -> Vec<(&'static str, Message)> {
-    vec![
-        ("What's using port 8080?", Message::Noop),
-        ("Free up disk space", Message::Noop),
-        ("Show failed services", Message::Noop),
-    ]
-}
-
-fn ask(
-    theme: &Theme,
-    t: f32,
-    query: &'static str,
-    state: AskState<'static, Message>,
-) -> Element<'static, Message> {
-    AskBar {
-        id: "ai-ask",
-        t,
-        focused: true,
-        query,
-        state,
-        on_input: Box::new(|_| Message::Noop),
-        on_submit: Message::Noop,
-        on_close: Message::Noop,
-        on_focus: Message::Noop,
-    }
-    .view(theme)
-}
-
-const EXPLAINED: &str = "The API gave up waiting for `billing-svc`: three tries, each cut off after 30 seconds. `systemctl` above shows why: `billing-svc` is inactive.\n\nStart it with `sudo systemctl start billing-svc`, then watch this log for a `200` on the next charge. The slow query warning just before is unrelated.";
-
-const STREAMED: &str = "The API gave up waiting for `billing-svc`: three tries, each cut off after 30 seconds. `systemctl` above shows why: `billing-svc` is ina";
-
-const SENT: &str = "12:04:55 ERROR upstream timed out: billing-svc\n12:04:55 ERROR POST https://billing.internal/v1/charge\n  Authorization: Bearer ‹secret›\n  X-Request-Id: 7f3a9c1e-55d0-4c2b-9e61-0b8d2f4a7c19\n12:04:55 ERROR retry 3/3 failed after 30000ms";
-
-const SELECTED: &str = "4 lines of output";
-const FAILED_CMD: &str = "sudo systemctl restart ngnix";
-
-fn exchange(
-    theme: &Theme,
-    t: f32,
-    kind: CardKind,
-    source: &'static str,
-    body: CardBody<'static, Message>,
-) -> Element<'static, Message> {
-    Exchange {
-        kind,
-        t,
-        about: match kind {
-            CardKind::Explain => CardAbout::Output(SELECTED),
-            CardKind::Fix => CardAbout::Command(FAILED_CMD),
-        },
-        source,
-        cut: None,
-        body,
-        on_close: Message::Noop,
-    }
-    .view(theme)
-}
-
-fn fixed(theme: &Theme) -> Element<'static, Message> {
-    exchange(
-        theme,
-        STILL,
-        CardKind::Fix,
-        "On this Mac",
-        CardBody::Fixed {
-            text: "There is no unit called `ngnix`: the name is misspelled. The service is `nginx`, and its configuration test above passed.",
-            command: CommandAnswer {
-                line: "sudo systemctl restart nginx",
-                note: "Restarts the nginx service.",
-                risk: Risk::Changes,
-                reason: Some("Starts, stops or changes a service"),
-                on_put: Ok(Message::Noop),
-                on_copy: Message::Noop,
-                on_edit: None,
-            },
-        },
-    )
-}
-
-fn streaming_now(theme: &Theme, t: f32) -> Element<'static, Message> {
-    exchange(
-        theme,
-        t,
-        CardKind::Explain,
-        "On this Mac",
-        CardBody::Streaming {
-            text: STREAMED,
-            since: 0.06,
-            on_stop: Message::Noop,
-        },
-    )
-}
-
-fn waiting(theme: &Theme, t: f32, kind: CardKind) -> Element<'static, Message> {
-    exchange(
-        theme,
-        t,
-        kind,
-        "On this Mac",
-        CardBody::Streaming {
-            text: "",
-            since: 0.0,
-            on_stop: Message::Noop,
-        },
-    )
-}
-
-fn explained(theme: &Theme) -> Element<'static, Message> {
-    exchange(
-        theme,
-        STILL,
-        CardKind::Explain,
-        "On this Mac",
-        CardBody::Explained {
-            text: EXPLAINED,
-            on_copy: Message::Noop,
-        },
-    )
-}
-
-fn preview(theme: &Theme) -> Element<'static, Message> {
-    exchange(
-        theme,
-        STILL,
-        CardKind::Explain,
-        "Anthropic",
-        CardBody::Preview {
-            text: SENT,
-            mark: MARK,
-            counts: "5 lines · 1 secret masked",
-            to: "Sends this and the host's name, OS and shell to Anthropic",
-            on_send: Message::Noop,
-            on_cancel: Message::Noop,
-        },
-    )
-}
-
-/// The windows the review sheet shows, by file name.
-pub fn windows(theme: &Theme) -> Vec<(&'static str, Element<'static, Message>)> {
-    let t = STILL;
-    let w = |under: Element<'static, Message>| window(work(theme), Some(under), true);
-    let f = |under: Element<'static, Message>| window(failed(theme), Some(under), true);
-    vec![
-        (
-            "ask-typing",
-            w(ask(theme, t, "", AskState::Typing { picks: picks() })),
-        ),
-        (
-            "ask-thinking",
-            w(ask(
-                theme,
-                t,
-                "what's using port 8080",
-                AskState::Thinking {
-                    on_stop: Message::Noop,
-                },
-            )),
-        ),
-        (
-            "ask-answer",
-            w(ask(
-                theme,
-                t,
-                "restart nginx and show if it came back",
-                AskState::Answer(restart_nginx()),
-            )),
-        ),
-        (
-            "ask-danger",
-            w(ask(
-                theme,
-                t,
-                "free up disk space from docker",
-                AskState::Answer(prune()),
-            )),
-        ),
-        (
-            "fix-offer",
-            window(
-                failed(theme),
-                Some(failed_line(5, Some(Message::Noop), Message::Noop)),
-                false,
-            ),
-        ),
-        ("fix-thinking", f(waiting(theme, t, CardKind::Fix))),
-        ("fix", f(fixed(theme))),
-        ("explain-streaming", w(streaming_now(theme, t))),
-        ("explain", w(explained(theme))),
-        ("preview", w(preview(theme))),
-        ("settings", settings_window(theme, Model::OnDevice)),
-        ("settings-cloud", settings_window(theme, Model::Cloud)),
-    ]
 }
 
 /// Settings › AI, in the states it can be in.
@@ -451,7 +183,7 @@ fn settings_body(model: Model) -> Element<'static, Message> {
         [setting_row(
             "AI assistance",
             Some(
-                "Explain output, fix failed commands and ask for commands. Nothing runs without you.",
+                "Ask at the prompt, explain output and fix what fails. Nothing runs until you press Run.",
             ),
             switch(on, |_| Message::Noop),
         )],
@@ -605,7 +337,7 @@ fn settings_body(model: Model) -> Element<'static, Message> {
     if matches!(model, Model::CloudKey | Model::KeyRefused | Model::Cloud) {
         privacy.push(setting_row(
             "Show what's sent to cloud models",
-            Some("See the exact text, with secrets masked, before it goes."),
+            Some("Once per session, and when something new goes with a question."),
             switch(true, |_| Message::Noop),
         ));
     }
@@ -616,7 +348,17 @@ fn settings_body(model: Model) -> Element<'static, Message> {
             .size(Size::Sm)
             .on_press(Message::Noop),
     ));
-    column![main, model_group, settings_group("Privacy", privacy)]
+    let shell = settings_group(
+        "Shell",
+        [setting_row(
+            "Shells report their commands",
+            Some(
+                "How each command ended and its folder, for new sessions. Nothing is saved on the server.",
+            ),
+            switch(true, |_| Message::Noop),
+        )],
+    );
+    column![main, model_group, shell, settings_group("Privacy", privacy)]
         .spacing(tokens::form::GROUP_GAP)
         .into()
 }
@@ -625,21 +367,7 @@ const SETTINGS_LINE: &str = "Explain, fix and ask, with the model you choose";
 
 /// Settings › AI over a session window.
 fn settings_window(theme: &Theme, model: Model) -> Element<'static, Message> {
-    dialog::over(
-        window(work(theme), None, false),
-        2,
-        SETTINGS_LINE,
-        settings_body(model),
-    )
-}
-
-/// A demo on the surface it sits on in the app.
-fn on(surface: Box_, e: Element<'static, Message>) -> Element<'static, Message> {
-    container(e)
-        .padding(tokens::space::XL)
-        .width(Length::Fill)
-        .class(surface)
-        .into()
+    dialog::over(window(work(theme)), 2, SETTINGS_LINE, settings_body(model))
 }
 
 /// A dialog demo at the dialog page's window size.
@@ -651,119 +379,8 @@ fn sized(e: Element<'static, Message>) -> Element<'static, Message> {
         .into()
 }
 
-/// Motion as frames: a working block every 0.2 s over one pass of the
-/// progress line.
-fn frames(theme: &Theme) -> Element<'static, Message> {
-    column((0..7).map(|k| {
-        let t = k as f32 * 0.2;
-        row![
-            container(typography::small(format!("{t:.1} s"))).width(tokens::field::INLINE),
-            ai_block(
-                t,
-                false,
-                true,
-                row![
-                    typography::label("Why did this fail?").class(TextClass::Primary),
-                    attached(FAILED_CMD, true),
-                    space::horizontal(),
-                    thinking(theme, t, "Thinking"),
-                ]
-                .spacing(tokens::space::SM)
-                .align_y(alignment::Vertical::Center),
-                None,
-            ),
-        ]
-        .spacing(tokens::space::MD)
-        .align_y(alignment::Vertical::Center)
-        .into()
-    }))
-    .spacing(tokens::space::MD)
-    .into()
-}
-
 /// The parts, state by state.
 pub fn page(theme: &Theme) -> Element<'static, Message> {
-    let t = STILL;
-    let asks = column![
-        ask(theme, t, "", AskState::Typing { picks: picks() }),
-        ask(
-            theme,
-            t,
-            "what's using port 8080",
-            AskState::Typing { picks: picks() }
-        ),
-        ask(
-            theme,
-            t,
-            "what's using port 8080",
-            AskState::Thinking {
-                on_stop: Message::Noop
-            }
-        ),
-        ask(
-            theme,
-            t,
-            "what's using port 8080",
-            AskState::Answer(listening())
-        ),
-        ask(
-            theme,
-            t,
-            "free up disk space from docker",
-            AskState::Answer(prune())
-        ),
-        ask(
-            theme,
-            t,
-            "what's using port 8080",
-            AskState::Failed {
-                message: "The model didn't return a command. Try rewording.".into(),
-                on_retry: Message::Noop
-            }
-        ),
-        ask(
-            theme,
-            t,
-            "what's using port 8080",
-            AskState::Preview {
-                sends: "Sends your words and the host's OS and shell to Anthropic",
-                on_send: Message::Noop,
-                on_cancel: Message::Noop
-            }
-        ),
-    ]
-    .spacing(tokens::space::LG);
-
-    let exchanges = column![
-        waiting(theme, t, CardKind::Explain),
-        streaming_now(theme, t),
-        explained(theme),
-        fixed(theme),
-        preview(theme),
-        exchange(
-            theme,
-            t,
-            CardKind::Explain,
-            "Local server",
-            CardBody::Failed {
-                message: "Can't reach the model. Check the connection or the server address."
-                    .into(),
-                on_retry: Message::Noop
-            }
-        ),
-        Exchange {
-            kind: CardKind::Fix,
-            t,
-            about: CardAbout::Command(FAILED_CMD),
-            source: "On this Mac",
-            cut: Some("Only the last 120 lines were sent."),
-            body: CardBody::Closed,
-            on_close: Message::Noop,
-        }
-        .view(theme),
-    ]
-    .spacing(tokens::space::LG);
-
     let menus = row![
         menu(vec![
             MenuEntry::from(
@@ -811,11 +428,24 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
         .spacing(tokens::space::SM),
         container(form_section(
             Some("AI"),
-            form_setting(
-                "Never send to AI",
-                Some("This host's output stays out of Explain, Suggest a fix and Ask."),
-                switch(true, |_| Message::Noop),
-            ),
+            column![
+                form_setting(
+                    "Never send to AI",
+                    Some("Nothing from this host reaches a model."),
+                    switch(false, |_| Message::Noop),
+                ),
+                form_setting(
+                    "Ask before every run",
+                    Some("On by itself for the Production group."),
+                    switch(true, |_| Message::Noop),
+                ),
+                form_setting(
+                    "Shell reports its commands",
+                    Some("Turn off if this host's shell doesn't start properly."),
+                    switch(true, |_| Message::Noop),
+                ),
+            ]
+            .spacing(tokens::form::FIELD_GAP),
         ))
         .width(tokens::layout::SIDE_PANEL_WIDTH),
     ]
@@ -829,24 +459,42 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
             Some("Deletes files and folders without asking")
         )
         .unwrap_or_else(|| space().into()),
-        failed_line(127, Some(Message::Noop), Message::Noop),
-        failed_line(1, None, Message::Noop),
-        ai_progress::<Message>(t, true),
+        ai_progress::<Message>(STILL, true),
     ]
     .spacing(tokens::space::MD);
 
     column![
-        demo("ASK: EMPTY WITH SUGGESTIONS, TYPED, THINKING, SAFE, CAN'T BE UNDONE, FAILED, CLOUD PREVIEW", on(Box_::App, asks.into())),
-        demo("EXPLAIN AND FIX: THINKING, STREAMING, EXPLAINED, FIXED, CLOUD PREVIEW, FAILED, CLOSED", on(Box_::App, exchanges.into())),
-        demo("MOTION: A WORKING BLOCK EVERY 0.2 S", on(Box_::App, frames(theme))),
-        demo("RISK, A FAILED COMMAND, THE PROGRESS LINE", badges),
-        demo("THE TERMINAL'S MENU AND THE HOST'S SWITCH", menus),
-        demo("SETTINGS › AI: OFF", sized(settings_window(theme, Model::Off))),
-        demo("SETTINGS › AI: ON THIS MAC, STILL DOWNLOADING", sized(settings_window(theme, Model::Preparing))),
-        demo("SETTINGS › AI: A LOCAL SERVER, MISTYPED", sized(settings_window(theme, Model::LocalServer))),
-        demo("SETTINGS › AI: A CLOUD MODEL, ITS KEY TO SAVE", sized(settings_window(theme, Model::CloudKey))),
-        demo("SETTINGS › AI: A CLOUD MODEL, ITS KEY REFUSED", sized(settings_window(theme, Model::KeyRefused))),
-        demo("SETTINGS › AI: A CLOUD MODEL", sized(settings_window(theme, Model::Cloud))),
+        super::ai_inline::demos(theme),
+        demo("RISK, THE PROGRESS LINE", badges),
+        demo("THE TERMINAL'S MENU AND THE HOST'S SWITCHES", menus),
+        demo(
+            "SETTINGS › AI: OFF",
+            sized(settings_window(theme, Model::Off))
+        ),
+        demo(
+            "SETTINGS › AI: ON THIS MAC, STILL DOWNLOADING",
+            sized(settings_window(theme, Model::Preparing))
+        ),
+        demo(
+            "SETTINGS › AI: ON THIS MAC",
+            sized(settings_window(theme, Model::OnDevice))
+        ),
+        demo(
+            "SETTINGS › AI: A LOCAL SERVER, MISTYPED",
+            sized(settings_window(theme, Model::LocalServer))
+        ),
+        demo(
+            "SETTINGS › AI: A CLOUD MODEL, ITS KEY TO SAVE",
+            sized(settings_window(theme, Model::CloudKey))
+        ),
+        demo(
+            "SETTINGS › AI: A CLOUD MODEL, ITS KEY REFUSED",
+            sized(settings_window(theme, Model::KeyRefused))
+        ),
+        demo(
+            "SETTINGS › AI: A CLOUD MODEL",
+            sized(settings_window(theme, Model::Cloud))
+        ),
     ]
     .spacing(tokens::space::XL)
     .into()

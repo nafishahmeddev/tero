@@ -236,6 +236,8 @@ pub enum Action {
     Find,
     /// Ask AI for a command, in the session in front.
     Ask,
+    /// Run the command an answer offers, or look for a fix.
+    Run,
     Copy,
     Paste,
     SelectAll,
@@ -456,6 +458,13 @@ pub const BINDINGS: &[Binding] = &[
         other: &[ch('i', M::CTRL_SHIFT)],
     },
     Binding {
+        action: Action::Run,
+        name: "Run the suggested command",
+        scope: Scope::App,
+        mac: &[chord(Key::Enter, M::CMD)],
+        other: &[chord(Key::Enter, M::CTRL)],
+    },
+    Binding {
         action: Action::FindStep(true),
         name: "Find next",
         scope: Scope::App,
@@ -618,12 +627,19 @@ pub fn resolve(platform: Platform, chord: Chord, digit: u8, terminal: bool) -> O
 }
 
 /// Whether a terminal holding the keyboard leaves this key to Tero.
+/// Ctrl+Return is a program's own key but while a command is there to
+/// run (`offers`); ⌘Return never is.
 pub fn taken_from_terminal(
     platform: Platform,
     key: &keyboard::Key,
     mods: keyboard::Modifiers,
+    offers: bool,
 ) -> bool {
-    Chord::from_iced(key, mods).is_some_and(|(c, d)| resolve(platform, c, d, true).is_some())
+    let bound = Chord::from_iced(key, mods).and_then(|(c, d)| resolve(platform, c, d, true));
+    match bound {
+        Some(Action::Run) => offers || platform == Platform::Mac,
+        other => other.is_some(),
+    }
 }
 
 /// A chord as keycaps, in the platform's words.
@@ -919,16 +935,24 @@ mod tests {
     #[test]
     fn a_terminal_leaves_exactly_the_bound_keys() {
         let mac = Platform::Mac;
-        assert!(taken_from_terminal(mac, &char_key("k"), Im::LOGO));
-        assert!(!taken_from_terminal(mac, &char_key("k"), Im::CTRL));
-        assert!(!taken_from_terminal(mac, &char_key("x"), Im::LOGO));
+        assert!(taken_from_terminal(mac, &char_key("k"), Im::LOGO, false));
+        assert!(!taken_from_terminal(mac, &char_key("k"), Im::CTRL, false));
+        assert!(!taken_from_terminal(mac, &char_key("x"), Im::LOGO, false));
         let other = Platform::Other;
         assert!(taken_from_terminal(
             other,
             &char_key("K"),
-            Im::CTRL | Im::SHIFT
+            Im::CTRL | Im::SHIFT,
+            false
         ));
-        assert!(!taken_from_terminal(other, &char_key("k"), Im::CTRL));
+        assert!(!taken_from_terminal(other, &char_key("k"), Im::CTRL, false));
+        // ⌘Return types nothing; Ctrl+Return is the program's but while a
+        // command is there to run.
+        let enter = keyboard::Key::Named(keyboard::key::Named::Enter);
+        assert!(taken_from_terminal(mac, &enter, Im::LOGO, false));
+        assert!(!taken_from_terminal(other, &enter, Im::CTRL, false));
+        assert!(taken_from_terminal(other, &enter, Im::CTRL, true));
+        assert!(!taken_from_terminal(mac, &enter, Im::empty(), true));
     }
 
     #[test]

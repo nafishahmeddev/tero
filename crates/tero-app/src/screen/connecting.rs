@@ -48,18 +48,6 @@ pub fn durations(seen: &[(Step, Instant)]) -> Vec<(Step, Duration)> {
         .collect()
 }
 
-/// "0.12 s", "1.4 s", "12 s".
-pub fn seconds(d: Duration) -> String {
-    let s = d.as_secs_f32();
-    if s < 1.0 {
-        format!("{s:.2} s")
-    } else if s < 10.0 {
-        format!("{s:.1} s")
-    } else {
-        format!("{s:.0} s")
-    }
-}
-
 /// What went wrong, in a sentence: from the step that failed (`step`)
 /// and the error's own words (`raw`), which stay shown under it.
 pub fn explain(chain: &[Host], step: &Step, raw: &str) -> String {
@@ -245,9 +233,6 @@ mod tests {
             (Step::Shell, t + Duration::from_millis(120)),
         ];
         assert_eq!(durations(&seen)[0].1, Duration::from_millis(120));
-        assert_eq!(seconds(Duration::from_millis(120)), "0.12 s");
-        assert_eq!(seconds(Duration::from_millis(1400)), "1.4 s");
-        assert_eq!(seconds(Duration::from_secs(12)), "12 s");
     }
 
     #[test]

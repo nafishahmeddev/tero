@@ -29,63 +29,105 @@ pub use context::{AiPolicy, Blocked, Prepared, Source, prepare};
 pub use provider::{Availability, CancelToken, Provider, ProviderKind};
 pub use run::run;
 
-/// What the person asked for.
+/// What the person asked, and all that goes with it. Every text in it is
+/// [`Prepared`]: nothing else reaches a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Task {
-    /// What a selection of output or a command means.
-    Explain { text: Prepared, host: HostFacts },
-    /// A command for one that failed, from its output.
-    Fix {
-        /// The command, when the shell reported it; otherwise it is in
-        /// `output`, with the prompt it was typed at.
-        command: Option<Prepared>,
-        output: Prepared,
-        exit: Option<i32>,
-        host: HostFacts,
-    },
-    /// Plain words in, one command out.
-    Ask { words: Prepared, host: HostFacts },
+pub struct Task {
+    pub kind: TaskKind,
+    /// The question, in the person's words or a button's.
+    pub words: Prepared,
+    /// The lines it is about, when some were selected.
+    pub selection: Option<Prepared>,
+    /// Commands that ran, oldest first. A fix is about the last.
+    pub ran: Vec<Ran>,
+    /// Questions answered before in this session, oldest first.
+    pub earlier: Vec<Exchange>,
+    /// The folder the shell is in.
+    pub folder: Option<Prepared>,
+    pub host: HostFacts,
 }
 
+/// A command that ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub command: Option<Prepared>,
+    pub output: Option<Prepared>,
+    pub exit: Option<i32>,
+}
+
+/// An earlier question and its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exchange {
+    pub question: Prepared,
+    pub answer: Prepared,
+}
+
+/// How many earlier exchanges a question carries.
+pub const CARRIED: usize = 3;
+
+/// The least that is kept of a text when it must be cut to fit.
+const LEAST: usize = 1024;
+
 impl Task {
-    pub fn kind(&self) -> TaskKind {
-        match self {
-            Task::Explain { .. } => TaskKind::Explain,
-            Task::Fix { .. } => TaskKind::Fix,
-            Task::Ask { .. } => TaskKind::Ask,
+    /// A question with nothing but the host to go with it.
+    pub fn new(kind: TaskKind, words: Prepared, host: HostFacts) -> Self {
+        Self {
+            kind,
+            words,
+            selection: None,
+            ran: Vec::new(),
+            earlier: Vec::new(),
+            folder: None,
+            host,
         }
     }
 
-    pub fn host(&self) -> &HostFacts {
-        match self {
-            Task::Explain { host, .. } | Task::Fix { host, .. } | Task::Ask { host, .. } => host,
-        }
+    /// Every text it sends.
+    fn texts(&self) -> impl Iterator<Item = &Prepared> {
+        let ran = self.ran.iter().flat_map(|r| [&r.command, &r.output]);
+        std::iter::once(&self.words)
+            .chain(&self.selection)
+            .chain(&self.folder)
+            .chain(ran.flatten())
+            .chain(self.earlier.iter().flat_map(|e| [&e.question, &e.answer]))
     }
 
-    /// Secrets masked across everything the task sends.
+    /// Secrets masked across everything it sends.
     pub fn masked(&self) -> usize {
-        match self {
-            Task::Explain { text, .. } => text.masked(),
-            Task::Fix {
-                command, output, ..
-            } => command.as_ref().map_or(0, Prepared::masked) + output.masked(),
-            Task::Ask { words, .. } => words.masked(),
-        }
+        self.texts().map(Prepared::masked).sum()
     }
 
-    /// Bytes of the person's text it sends.
+    /// Bytes of text it sends.
     pub fn len(&self) -> usize {
-        match self {
-            Task::Explain { text, .. } => text.len(),
-            Task::Fix {
-                command, output, ..
-            } => command.as_ref().map_or(0, Prepared::len) + output.len(),
-            Task::Ask { words, .. } => words.len(),
-        }
+        self.texts().map(Prepared::len).sum()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Made to fit `room` bytes: the oldest exchanges go first, then the
+    /// oldest commands, then the start of the longest text left. The
+    /// question is never touched.
+    pub fn fit(mut self, room: usize) -> Self {
+        while self.len() > room {
+            if !self.earlier.is_empty() {
+                self.earlier.remove(0);
+            } else if self.ran.len() > 1 {
+                self.ran.remove(0);
+            } else {
+                let over = self.len() - room;
+                let outputs = self.ran.iter_mut().filter_map(|r| r.output.as_mut());
+                let longest = outputs.chain(&mut self.selection).max_by_key(|p| p.len());
+                match longest {
+                    Some(p) if p.len() > LEAST => {
+                        p.keep_end(p.len().saturating_sub(over).max(LEAST));
+                    }
+                    _ => break,
+                }
+            }
+        }
+        self
     }
 }
 
@@ -107,6 +149,8 @@ pub struct HostFacts {
     pub os: Option<String>,
     /// The remote login shell, such as "bash", when known.
     pub shell: Option<String>,
+    /// Other saved hosts the question names.
+    pub named: Vec<String>,
 }
 
 /// One step of a running task, in order: `Started`, any number of `Text`,
@@ -122,18 +166,21 @@ pub enum Event {
 
 /// A finished answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answer {
-    Explanation {
-        text: String,
-    },
-    /// A command to place at the prompt, typed but never entered.
-    Command {
-        /// Why the command before it failed (a fix only).
-        why: Option<String>,
-        line: String,
-        note: String,
-        danger: danger::Verdict,
-    },
+pub struct Answer {
+    /// Its Markdown, without the commands below.
+    pub text: String,
+    /// The commands it suggests, in order. Each is one line with nothing
+    /// hidden in it; none is ever run by this crate.
+    pub commands: Vec<Command>,
+}
+
+/// A command an answer suggests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub line: String,
+    /// The other host it is for, as the question named it.
+    pub host: Option<String>,
+    pub danger: danger::Verdict,
 }
 
 /// Why a task did not finish. Each has one fixed sentence for the UI
@@ -152,7 +199,7 @@ pub enum AiError {
     Limit,
     #[error("The model took too long. Try again.")]
     Slow,
-    #[error("The model didn't return a command. Try rewording.")]
+    #[error("The model didn't answer. Try rewording.")]
     Refused,
     #[error("This is too long to send. Select less and try again.")]
     TooLong,
@@ -184,11 +231,9 @@ impl AiError {
     pub fn words(self, kind: TaskKind) -> String {
         match (self, kind) {
             (AiError::Refused, TaskKind::Explain) => {
-                "The model didn't explain this. Try a different selection.".to_owned()
+                "The model didn't explain this. Try other lines.".to_owned()
             }
-            (AiError::Refused, TaskKind::Fix) => {
-                "The model didn't find a fix. Try Explain on the output instead.".to_owned()
-            }
+            (AiError::Refused, TaskKind::Fix) => "The model didn't find a fix.".to_owned(),
             (AiError::TooLong, TaskKind::Ask) => {
                 "That's more than the model can read at once. Use fewer words.".to_owned()
             }
@@ -197,8 +242,51 @@ impl AiError {
     }
 }
 
-/// What a fix has said so far, for showing while it streams: why the
-/// command failed, which comes before the command itself.
-pub fn fix_so_far(text: &str) -> &str {
-    text.trim_start().lines().next().unwrap_or_default()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> Prepared {
+        prepare(s, Source::Output, AiPolicy::Allow).expect("prepared")
+    }
+
+    #[test]
+    fn what_is_too_long_loses_its_oldest_first_and_never_the_question() {
+        let long = "x1 y2\n".repeat(100);
+        let mut task = Task::new(TaskKind::Ask, p("why is it slow?"), HostFacts::default());
+        for i in 0..3 {
+            task.earlier.push(Exchange {
+                question: p(&format!("question {i}")),
+                answer: p(&long),
+            });
+        }
+        let ran = |c: &str, out: &str| Ran {
+            command: Some(p(c)),
+            output: Some(p(out)),
+            exit: Some(1),
+        };
+        task.ran = vec![
+            ran("old", &long),
+            ran("new", &format!("{}\n", "z3 w4 ".repeat(8)).repeat(119)),
+        ];
+        let whole = task.clone().fit(usize::MAX);
+        assert_eq!(whole, task);
+        let some = task.clone().fit(task.len() - 100);
+        assert_eq!(some.earlier.len(), 2);
+        assert_eq!(some.earlier[0].question.text(), "question 1");
+        let least = task.fit(1500);
+        assert!(least.earlier.is_empty() && least.ran.len() == 1);
+        assert!(least.len() <= 1500, "{}", least.len());
+        assert_eq!(
+            least.ran[0].command.as_ref().map(Prepared::text),
+            Some("new")
+        );
+        assert_eq!(least.words.text(), "why is it slow?");
+        assert!(
+            least.ran[0]
+                .output
+                .as_ref()
+                .is_some_and(|o| o.lines_left_out() > 0)
+        );
+    }
 }

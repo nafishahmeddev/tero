@@ -1,7 +1,7 @@
 use crate::theme::Theme;
 use crate::tokens::radius;
 use iced::widget::text_editor::{Catalog, Status, Style};
-use iced::{Background, border};
+use iced::{Background, Color, border};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Class {
@@ -9,6 +9,8 @@ pub enum Class {
     Default,
     /// Monospace code editing (snippets).
     Code,
+    /// No box of its own: the question at the terminal's prompt.
+    Bare,
 }
 
 impl Catalog for Theme {
@@ -25,10 +27,14 @@ impl Catalog for Theme {
             background: Background::Color(match class {
                 Class::Default => c.surface_1,
                 Class::Code => c.sunken,
+                Class::Bare => Color::TRANSPARENT,
             }),
-            border: border::rounded(radius::MD)
-                .color(if focused { c.accent.solid } else { c.border })
-                .width(1),
+            border: match class {
+                Class::Bare => border::rounded(0),
+                Class::Default | Class::Code => border::rounded(radius::MD)
+                    .color(if focused { c.accent.solid } else { c.border })
+                    .width(1),
+            },
             placeholder: c.text_muted,
             value: c.text,
             selection: c.selection,

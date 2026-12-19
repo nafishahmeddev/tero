@@ -186,7 +186,7 @@ pub enum AuthError {
 /// A live, authenticated SSH connection (possibly through jump hosts).
 pub struct Connection {
     pub host: Host,
-    pub(crate) handle: Handle<Handler>,
+    pub(crate) handle: Arc<Handle<Handler>>,
     pub(crate) remote_forwards: RemoteForwards,
     /// Earlier hops kept alive for as long as this connection lives.
     _hops: Vec<Handle<Handler>>,
@@ -536,7 +536,7 @@ pub async fn connect_reporting(
     let (host, handle, remote_forwards) = last.ok_or_else(|| anyhow!("empty chain"))?;
     Ok(Connection {
         host,
-        handle,
+        handle: Arc::new(handle),
         remote_forwards,
         _hops: hops,
     })

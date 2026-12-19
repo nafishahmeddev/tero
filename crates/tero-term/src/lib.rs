@@ -9,12 +9,18 @@
 //!
 //! The crate knows nothing about SSH: any byte stream works.
 
+mod blocks;
 mod colors;
+mod flow;
+mod guess;
 mod input;
 mod marks;
 mod model;
+mod prompt;
 mod view;
 
-pub use marks::Failure;
+pub use blocks::BlockId;
+pub use marks::{Prompt, Ran};
 pub use model::{Cursor, Options, Output, Select, SelectKind, Terminal};
+pub use prompt::prompt_line;
 pub use view::TerminalView;

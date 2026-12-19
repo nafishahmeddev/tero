@@ -8,6 +8,7 @@ use crate::net::Transport;
 use crate::screen::{appearance, settings};
 use crate::session::{self, Find, Session, SessionId, Status};
 use crate::workspace::{Dragged, DropAt, TabId, Tabs, Workspace};
+use iced::keyboard::{Key, key::Named};
 use iced::widget::pane_grid::{self, PaneGrid};
 use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, rule, space};
@@ -52,6 +53,8 @@ pub struct Context<'a> {
     /// AI is switched on, and the clock its blocks move by.
     pub ai_on: bool,
     pub ai_t: f32,
+    /// Whether the model can answer, once looked at.
+    pub ai_status: Option<tero_ai::Availability>,
 }
 
 /// A question a connecting session waits on, asked in its own pane
@@ -88,7 +91,7 @@ pub enum Question<'a> {
 
 impl Context<'_> {
     /// Whether session `s` may use AI.
-    fn ai_use(&self, s: &Session) -> Use {
+    pub fn ai_use(&self, s: &Session) -> Use {
         assist::allowed(self.ai_on, s.host, self.safe)
     }
 
@@ -443,6 +446,14 @@ fn pane_body<'a>(
         Status::Connected | Status::Closed(_) => {
             let mut shown = look::for_host(cx.settings, s.host.and_then(|h| safe.host(h)));
             shown.font_size = session::zoomed(shown.font_size, s.zoom);
+            let look = look::style(&shown, cx.theme);
+            let used = cx.ai_use(s);
+            let offers = s.ai.key_runs().is_some() && !s.terminal.full_screen();
+            let escapes = s.ai.takes_escape() && !s.terminal.full_screen();
+            let theme = pane_theme(s, cx);
+            let between = super::ai::blocks(s, cx, &theme, look)
+                .into_iter()
+                .map(|(b, e)| (b, tero_ui::wear(theme.clone(), e)));
             let view = TerminalView::new(
                 &s.terminal,
                 move |b| Message::Session(id, session::Message::Input(b)),
@@ -451,8 +462,16 @@ fn pane_body<'a>(
             .on_scroll(move |l| Message::Session(id, session::Message::Scroll(l)))
             .on_select(move |c| Message::Session(id, session::Message::Select(c)))
             .on_menu(move |p| Message::OpenMenu(MenuFor::Terminal(id), p))
-            .style(look::style(&shown, cx.theme))
-            .leaves(|key, mods| keymap::taken_from_terminal(Platform::CURRENT, key, mods))
+            .blocks(between, move |b, rows| {
+                Message::Session(id, session::Message::Measured(b, rows))
+            })
+            .takes(move |key, mods, text| super::ai::key(s, used, key, mods, text).map(Message::Ai))
+            .style(look)
+            .leaves(move |key, mods| {
+                let escape = *key == Key::Named(Named::Escape) && mods.is_empty();
+                keymap::taken_from_terminal(Platform::CURRENT, key, mods, offers)
+                    || (escape && escapes)
+            })
             .alt_is_meta(Platform::CURRENT == Platform::Other)
             .focused(keyboard && s.takes_keys());
             let mut col = column![].spacing(tokens::space::SM);
@@ -470,9 +489,6 @@ fn pane_body<'a>(
                 });
             }
             col = col.push(pane_frame(view, framed));
-            if let Some(d) = super::ai::dock(s, cx.ai_use(s), cx.ai_t, &pane_theme(s, cx)) {
-                col = col.push(d);
-            }
             if let Status::Closed(code) = s.status {
                 col = col.push(
                     row![
@@ -529,7 +545,7 @@ fn connect_body<'a>(
             let took = (state == StepState::Done)
                 .then(|| times.iter().find(|(t, _)| t == step))
                 .flatten()
-                .map(|(_, d)| connecting::seconds(*d));
+                .map(|(_, d)| tero_ui::format::seconds(*d));
             (label, state, took)
         })
         .collect();
@@ -637,7 +653,7 @@ fn log(s: &Session, plan: &[crate::net::Step], err: &str) -> String {
         out.push_str(&format!("[{mark}] {label}\n"));
     }
     for (step, d) in times {
-        out.push_str(&format!("  {step:?}: {}\n", connecting::seconds(d)));
+        out.push_str(&format!("  {step:?}: {}\n", tero_ui::format::seconds(d)));
     }
     out.push_str(&format!("Error: {err}\n"));
     out
@@ -732,7 +748,7 @@ pub fn chrome_tools<'a>(tabs: &'a Tabs, cx: Context<'a>) -> Option<Element<'a, M
                     container(chrome_toggle(
                         Icon::Sparkle,
                         "Ask AI  ⌘I",
-                        s.ai.is_some(),
+                        s.ai.asking(),
                         Message::Ai(AiMessage::Ask),
                     ))
                     .id(ASK_BUTTON),
@@ -1231,12 +1247,13 @@ pub fn menu<'a>(target: MenuFor, tabs: &'a Tabs, cx: Context<'a>) -> Option<Elem
                     Platform::Other => other,
                 }
             };
+            let copies = s.selected().is_some();
             let selected = s.terminal.selection_text().is_some();
             let act = |a: Action| pick(Message::Action(a));
             entries.push(
                 MenuItem::new(Icon::Copy, "Copy")
                     .shortcut(keys(&["⌘", "C"], &["Ctrl", "Shift", "C"]))
-                    .on_press_maybe(selected.then(|| act(Action::Copy)))
+                    .on_press_maybe(copies.then(|| act(Action::Copy)))
                     .into(),
             );
             entries.push(
