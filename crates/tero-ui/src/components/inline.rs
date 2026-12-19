@@ -490,7 +490,7 @@ impl<'a, M: Clone + 'a> InlineAnswer<'a, M> {
 }
 
 /// ⌘Return, or Ctrl+Return where there is no ⌘.
-const RUN_KEYS: &[&str] = if cfg!(target_os = "macos") {
+pub(super) const RUN_KEYS: &[&str] = if cfg!(target_os = "macos") {
     &["⌘", "Return"]
 } else {
     &["Ctrl", "Return"]

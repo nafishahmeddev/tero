@@ -109,3 +109,35 @@ pub fn ai(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     println!("saved to {}", dir.display());
     Ok(())
 }
+
+/// `--thread-sheet <dir> [scale]`: the conversation in the terminal, in
+/// Night, Day and a few schemes.
+pub fn thread(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
+    use tero_ui::theme::schemes;
+    std::fs::create_dir_all(dir)?;
+    let mut canvas = Canvas::new().ok_or("no software renderer")?;
+    let size = Size::new(1200.0, 760.0);
+    let app = Theme::night();
+    let mut looks = vec![("night", Theme::night()), ("day", Theme::day())];
+    for id in ["dracula", "solarized-light", "gruvbox-dark", "github-light"] {
+        if let Some(s) = schemes::find(id) {
+            looks.push((id, app.for_session(&s.colors)));
+        }
+    }
+    for (name, theme) in looks {
+        for (shot, window) in crate::pages::ai_thread::windows(&theme) {
+            let (frame, report) = canvas.draw(window, size, scale, &theme);
+            if !report.spills.is_empty() {
+                eprintln!("{shot} {name}: spills {:?}", report.spills);
+            }
+            let path = dir.join(format!("{shot}-{name}.png"));
+            let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
+            let mut enc = png::Encoder::new(file, frame.size.width, frame.size.height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header()?.write_image_data(&frame.rgba)?;
+        }
+    }
+    println!("saved to {}", dir.display());
+    Ok(())
+}

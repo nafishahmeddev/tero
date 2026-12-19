@@ -1,7 +1,11 @@
-use crate::theme::{Theme, Tone};
+use crate::theme::{ColorExt, Theme, Tone};
 use crate::tokens::{self, radius};
 use iced::widget::container::{Catalog, Style};
 use iced::{Background, Color, border};
+
+/// How much of the accent the conversation's line has: there to follow,
+/// never louder than the text beside it.
+const RAIL: f32 = 0.45;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Class {
@@ -11,6 +15,10 @@ pub enum Class {
     App,
     /// An AI answer between a terminal's lines.
     AiBand,
+    /// The line that joins a conversation in the terminal.
+    Rail,
+    /// The dot where it begins.
+    RailStart,
     /// The lit segment of a working answer's progress line.
     AiProgress,
     /// Sidebar / secondary panels.
@@ -118,6 +126,15 @@ impl Catalog for Theme {
             Class::AiBand => Style {
                 background: bg(c.band),
                 text_color: Some(c.text),
+                ..Style::default()
+            },
+            Class::Rail => Style {
+                background: bg(c.band.mix(c.accent.solid, RAIL)),
+                ..Style::default()
+            },
+            Class::RailStart => Style {
+                background: bg(c.accent.solid),
+                border: border::rounded(radius::FULL),
                 ..Style::default()
             },
             Class::AiProgress => Style {

@@ -165,6 +165,21 @@ pub mod prose {
     };
 }
 
+/// The line that joins a conversation down a terminal's edge
+/// (`components::thread`), in the room beside the terminal's text.
+pub mod rail {
+    pub const LINE: f32 = 2.0;
+    /// The dot it begins with, beside the question.
+    pub const START: f32 = 6.0;
+    /// From a turn's top to its mark, so that the mark is level with the
+    /// first line beside it: the question, a terminal's line, an answer.
+    pub const ABOVE_START: f32 = 5.0;
+    pub const ABOVE_LINE: f32 = 2.0;
+    pub const ABOVE_WORDS: f32 = 12.0;
+    /// The context meter: width and height.
+    pub const METER: [f32; 2] = [48.0, 4.0];
+}
+
 /// Icon sizes.
 ///
 /// Icons are Lucide line drawings. A line drawing reads larger than a

@@ -66,6 +66,8 @@ mod swatch;
 mod tabs;
 mod tag_input;
 mod terminal_preview;
+mod thread;
+pub use thread::{NextState, NextStep, Sees, Turn, turn, turn_words};
 mod tile;
 mod titlebar;
 mod toast;
@@ -73,7 +75,7 @@ mod tooltip;
 mod transfer;
 pub mod typography;
 
-pub use ai::{attached, mark as ai_mark, progress as ai_progress};
+pub use ai::{attached, mark as ai_mark, progress as ai_progress, thinking};
 pub use anchor::anchor;
 pub use answer::{Destination, Risk, risk_line, sent_text};
 pub use avatar::{AvatarSize, avatar};

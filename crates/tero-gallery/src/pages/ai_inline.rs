@@ -17,8 +17,8 @@ use tero_ui::style::container::Class as Box_;
 use tero_ui::theme::TerminalStyle;
 use tero_ui::{Element, Theme, tokens};
 
-type View = Element<'static, Message>;
-type Line = &'static [Seg];
+pub(super) type View = Element<'static, Message>;
+pub(super) type Line = &'static [Seg];
 
 // Terminal colours by ANSI index.
 const G: Option<usize> = Some(2);
@@ -191,12 +191,12 @@ const LOG_AFTER: &[Line] = &[
     at!(("█", None, false)),
 ];
 
-fn lines(theme: &Theme, l: &[Line]) -> View {
+pub(super) fn lines(theme: &Theme, l: &[Line]) -> View {
     let l: Vec<PreviewLine<'static>> = l.to_vec();
     terminal_lines(theme, &l)
 }
 
-fn window(theme: &Theme, ai_open: bool, mut parts: Vec<View>) -> View {
+pub(super) fn window(theme: &Theme, ai_open: bool, mut parts: Vec<View>) -> View {
     // A session with a morning's work above, so the window is full.
     parts.insert(0, lines(theme, EARLIER));
     container(column![
@@ -213,7 +213,7 @@ fn window(theme: &Theme, ai_open: bool, mut parts: Vec<View>) -> View {
 }
 
 /// A field's text, for a picture: made once for each.
-fn typed_in(typed: &'static str) -> &'static Content {
+pub(super) fn typed_in(typed: &'static str) -> &'static Content {
     thread_local! {
         static MADE: RefCell<HashMap<&'static str, &'static Content>> = RefCell::default();
     }
