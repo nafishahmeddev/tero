@@ -4,7 +4,8 @@
 //! ([`Message::Run`]); nothing a model sends makes one.
 use super::{App, Message as AppMessage, Screen};
 use crate::assist::{
-    self, Ask, Chip, Exchange, Hint, KeyRuns, Preview, Run, Sent, StepState, Talk, Use, Work,
+    self, Ask, Asked, Exchange, Hint, KeyRuns, Offer, Place, Preview, Run, Sent, Stage, StepState,
+    Talk, Use, Work,
 };
 use crate::conversation::Question;
 use crate::screen::{ai::ASK_FIELD, settings};
@@ -18,13 +19,13 @@ use tero_ai::audit::{Outcome, Record};
 use tero_ai::provider;
 use tero_ai::{
     AiError, AiPolicy, Availability, CancelToken, Event, HostFacts, Provider, ProviderKind, Source,
-    TaskKind, prepare,
+    TaskKind, TurnId, prepare,
 };
 use tero_core::keychain::ApiKey;
 use tero_core::safe::Lookup;
 use tero_core::settings::AiSettings;
 use tero_core::shell::Reports;
-use tero_term::{BlockId, Prompt, Ran, Select};
+use tero_term::{BlockId, Prompt, PromptLine, Ran, Select};
 use tero_ui::{Tone, tokens};
 use uuid::Uuid;
 
@@ -45,16 +46,20 @@ pub enum Message {
     FixFailed(SessionId),
     /// Something done to an answer.
     Answer(SessionId, BlockId, OnAnswer),
-    /// Run the command at this place in an answer.
-    Run(SessionId, BlockId, usize),
+    /// Run the step an answer suggests.
+    Run(SessionId, BlockId),
     /// The same, once asked about it.
-    RunAnyway(SessionId, BlockId, usize),
-    /// Run every command of an answer in turn.
-    RunAll(SessionId, BlockId),
+    RunAnyway(SessionId, BlockId),
     /// ⌘Return: what the newest thing on screen offers.
     RunKey,
-    /// Tab: the keys go to the next command (`true`), or the one before.
-    Choose(SessionId, bool),
+    /// Start a conversation that knows nothing of the last.
+    Anew(SessionId),
+    /// Go on with the conversation kept from before.
+    GoOn(SessionId),
+    /// Don't: take the line that offers it away.
+    NotNow(SessionId),
+    /// Scroll to the turn above what is read (`true`), or under it.
+    Turn(SessionId, bool),
     /// What request `.1` brought.
     Reply(SessionId, u64, Reply),
     /// Time moved, while something AI moves on screen.
@@ -92,7 +97,6 @@ pub enum KeyState {
 #[derive(Debug, Clone)]
 pub enum OnQuestion {
     Edit(Action),
-    NewLine,
     Ask,
     /// Give the prompt back.
     Back,
@@ -100,8 +104,14 @@ pub enum OnQuestion {
     Recall(bool),
     /// `#` again: the sign itself, at the prompt.
     Sign,
-    /// Take the chip at this place off.
-    TakeOff(usize),
+    /// Let go of the lines selected for it.
+    LetGo,
+    /// List what the model sees, or close the list.
+    List,
+    /// Take this out of what the model sees.
+    TakeOut(TurnId),
+    /// Don't say which folder the shell is in.
+    NoFolder,
     /// The host's page, where it is set to never send.
     EditHost,
     /// Settings › AI.
@@ -111,26 +121,25 @@ pub enum OnQuestion {
 /// What can be done to an answer.
 #[derive(Debug, Clone)]
 pub enum OnAnswer {
-    /// Stop it, don't send it, or close it to one line.
-    Close,
-    /// Open it again.
-    Open,
+    /// Stop it, or don't send it.
+    Stop,
+    /// Set its step aside, off the prompt.
+    Dismiss,
+    /// Close the conversation that begins with it to one line, or open it
+    /// again.
+    Fold,
     /// Send what the preview shows.
     Send,
     Retry,
     Copy(String),
     /// This of its text is selected.
     Picked(Option<String>),
-    /// Ask this after it.
-    Next(&'static str),
-    /// Put a command at the prompt, to change first.
-    Edit(usize),
+    /// Put its command at the prompt, to change first.
+    Edit,
     /// Don't run the command that asks.
     Cancel,
-    /// Go to what a command printed.
-    Show(usize),
-    /// Look for a fix for a command that failed.
-    Fix(usize),
+    /// Go to what its command printed.
+    Show,
     Settings,
 }
 
@@ -205,6 +214,7 @@ fn connection(ai: &AiSettings) -> AiSettings {
         enabled: false,
         preview_cloud: true,
         shell_reports: true,
+        remember: true,
         introduced: false,
         ..ai.clone()
     }
@@ -271,35 +281,22 @@ pub fn target(s: &Session, host: Option<&str>, open: &[Session], safe: Lookup<'_
     }
 }
 
-/// Whether `s`'s host asks before every command, so none runs after
-/// another by itself.
-pub fn asks_first(s: &Session, safe: Lookup<'_>) -> bool {
-    s.host
-        .and_then(|h| safe.host(h))
-        .is_some_and(tero_core::Host::asks_before_run)
-}
-
 /// The line `run` runs, of an answer in session `owner`.
 fn owner_line(sessions: &[Session], owner: SessionId, run: Run) -> Option<String> {
     let s = sessions.iter().find(|s| s.id == owner)?;
-    let step = s.ai.exchange(run.block)?.steps().get(run.step)?;
+    let step = s.ai.exchange(run.block)?.step()?;
     Some(step.command.line.clone())
 }
 
 /// The answers of `t` that only show what would be sent.
 fn previews(t: &Talk) -> impl Iterator<Item = BlockId> + '_ {
-    t.said.iter().filter(|e| e.previewing()).map(|e| e.block)
+    t.exchanges().filter(|e| e.previewing()).map(|e| e.block)
 }
 
 /// Every block `t` has in its terminal.
 fn blocks_of(t: &Talk) -> impl Iterator<Item = BlockId> + '_ {
-    let marks = |e: &Exchange| {
-        let placed = e.steps().iter().filter_map(|s| Some(s.place?.1));
-        placed.collect::<Vec<_>>()
-    };
-    t.said
-        .iter()
-        .flat_map(move |e| std::iter::once(e.block).chain(marks(e)))
+    t.exchanges()
+        .flat_map(Exchange::blocks)
         .chain(t.ask.as_ref().map(|a| a.block))
         .chain(t.hint.as_ref().map(|h| h.block))
 }
@@ -432,7 +429,7 @@ impl App {
             // Nothing can be sent: the answer says why, in its place.
             Then::Preview(id, block) => {
                 if let Some(e) = self.exchange_mut(id, block).filter(|e| e.previewing()) {
-                    e.stage = assist::Stage::Failed(AiError::Unavailable);
+                    e.stage = Stage::Failed(AiError::Unavailable);
                 }
             }
             Then::Show => {}
@@ -441,6 +438,19 @@ impl App {
     }
 
     pub(super) fn on_ai(&mut self, msg: Message) -> Task<AppMessage> {
+        let task = self.act_on(msg);
+        self.settle_sessions();
+        task
+    }
+
+    /// Put what AI shows where it belongs in every session.
+    fn settle_sessions(&mut self) {
+        for s in &mut self.sessions {
+            s.settle_ai();
+        }
+    }
+
+    fn act_on(&mut self, msg: Message) -> Task<AppMessage> {
         match msg {
             Message::Ask => return self.ask(),
             Message::AskHere(id) => return self.open_ask(id, ""),
@@ -448,24 +458,16 @@ impl App {
             Message::Selected(id, kind) => return self.about_selection(id, kind),
             Message::FixFailed(id) => return self.fix_failed(id),
             Message::Answer(id, block, on) => return self.on_answer(id, block, on),
-            Message::Run(id, block, step) => return self.run_step(id, block, step, false, false),
-            Message::RunAnyway(id, block, step) => {
-                return self.run_step(id, block, step, true, false);
-            }
-            Message::RunAll(id, block) => {
-                let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
-                    return Task::none();
-                };
-                if s.ai.exchange(block).is_some_and(Exchange::can_run_all)
-                    && !asks_first(s, self.lookup())
-                {
-                    return self.run_step(id, block, 0, false, true);
-                }
-            }
+            Message::Run(id, block) => return self.run_step(id, block, false),
+            Message::RunAnyway(id, block) => return self.run_step(id, block, true),
             Message::RunKey => return self.run_key(),
-            Message::Choose(id, forward) => {
+            Message::Anew(id) => return self.begin_anew(id),
+            Message::GoOn(id) => return self.go_on_kept(id),
+            Message::NotNow(id) => self.take_hint(id),
+            Message::Turn(id, older) => {
                 if let Some(s) = self.session_mut(id) {
-                    s.ai.choose(forward);
+                    let turns = s.ai.turns();
+                    s.terminal.reveal_next(&turns, older);
                 }
             }
             Message::Reply(id, run, reply) => return self.on_reply(id, run, reply),
@@ -548,14 +550,9 @@ impl App {
         if used == Use::Off || !s.is_live() || s.terminal.full_screen() {
             return Task::none();
         }
-        let facts = self.facts(s);
-        let host = [Some(facts.label), facts.os, facts.shell];
-        let host = host.into_iter().flatten().collect::<Vec<_>>().join(", ");
-        let chips = if used == Use::Allowed {
-            self.chips(s, s.terminal.selection_text())
-        } else {
-            Vec::new()
-        };
+        let may = used == Use::Allowed;
+        let lines = s.terminal.selection_text().filter(|_| may);
+        let folder = s.terminal.folder().map(str::to_owned).filter(|_| may);
         // One question is typed at a time, so the keyboard is never in
         // doubt.
         let others: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
@@ -567,7 +564,7 @@ impl App {
         self.introduced();
         if self
             .session_mut(id)
-            .is_some_and(|s| s.ai.hint.as_ref().is_some_and(|h| h.failed.is_none()))
+            .is_some_and(|s| matches!(&s.ai.hint, Some(h) if !matches!(h.offers, Offer::Fix(_))))
         {
             self.take_hint(id);
         }
@@ -576,15 +573,18 @@ impl App {
             return Task::none();
         };
         s.ai.unask();
+        if may {
+            // What it would send is listed from here on.
+            s.ai.talk.hear(s.terminal.ran(), None);
+        }
         let at_prompt = s.terminal.prompt() == Prompt::Empty;
         if at_prompt {
             s.terminal.place_on_prompt(block);
-            s.terminal.veil_prompt(true);
         } else {
             s.terminal.place_at_end(block);
         }
         s.terminal.scroll_to_bottom();
-        let mut ask = Ask::new(block, at_prompt, host, chips);
+        let mut ask = Ask::new(block, at_prompt, folder, lines);
         if !words.is_empty() {
             ask.fill(words);
         }
@@ -592,11 +592,12 @@ impl App {
         Task::batch([focus(ASK_FIELD), self.check_model(Then::Show)])
     }
 
-    /// What goes with a question in `s`, with the lines in `selection`.
-    fn chips(&self, s: &Session, selection: Option<String>) -> Vec<Chip> {
-        let sight = s.ai.talk.sight(s.terminal.ran(), self.room());
-        let last = s.terminal.ran().next_back();
-        Chip::all(s.terminal.folder(), selection, sight, last)
+    /// `words` as they are put to the model, from where `s` stands.
+    fn question(&self, s: &Session, kind: TaskKind, words: &str) -> Question {
+        Question {
+            folder: s.terminal.folder().map(str::to_owned),
+            ..Question::new(kind, words, self.facts(s))
+        }
     }
 
     /// Bytes the chosen model can be sent.
@@ -608,8 +609,8 @@ impl App {
     pub(super) fn close_ask(&mut self, id: SessionId) -> Option<Ask> {
         let s = self.session_mut(id)?;
         let ask = s.ai.ask.take()?;
-        s.terminal.veil_prompt(false);
         s.terminal.remove_block(ask.block);
+        s.settle_ai();
         Some(ask)
     }
 
@@ -643,14 +644,17 @@ impl App {
                 ask.words.perform(action);
                 return Task::none();
             }
-            OnQuestion::NewLine => ask
-                .words
-                .perform(Action::Edit(iced::widget::text_editor::Edit::Enter)),
-            OnQuestion::TakeOff(i) => {
-                if i < ask.chips.len() {
-                    ask.chips.remove(i);
-                }
+            OnQuestion::LetGo => {
+                ask.lines = None;
+                s.terminal.select(Select::Clear);
             }
+            OnQuestion::List => ask.listed = !ask.listed,
+            OnQuestion::TakeOut(turn) => {
+                s.ai.talk.take_out(turn);
+                self.keep_talk(id);
+                self.save();
+            }
+            OnQuestion::NoFolder => ask.folder = None,
             OnQuestion::Recall(up) => s.ai.recall(up),
             OnQuestion::Ask => return self.submit_question(id),
             OnQuestion::Back => {
@@ -686,22 +690,23 @@ impl App {
             return Task::none();
         };
         let words = ask.text();
-        let mut facts = self.facts(s);
-        facts.named = self.named(&words, s.host);
         if words.is_empty() {
             return Task::none();
         }
-        let asks = Chip::attach(&ask.chips, Question::new(TaskKind::Ask, &*words, facts));
+        let mut asks = Question {
+            lines: ask.lines.clone(),
+            folder: ask.folder.clone(),
+            ..Question::new(TaskKind::Ask, &*words, self.facts(s))
+        };
+        asks.host.named = self.named(&words, s.host);
         let block = self.id();
         self.close_ask(id);
         let Some(s) = self.session_mut(id) else {
             return Task::none();
         };
         s.ai.remember(&words);
-        if asks.lines.is_none() || !s.terminal.place_under_selection(block) {
-            s.terminal.place_at_prompt(block);
-        }
-        self.say(id, block, words, asks)
+        s.terminal.place_at_prompt(block);
+        self.say(id, block, Some(&words), asks)
     }
 
     /// Saved hosts but `own` whose labels `words` names.
@@ -731,24 +736,38 @@ impl App {
 
     // ---- Answers -----------------------------------------------------
 
-    /// Put `asks` to the model, shown as `question`, its answer going to
-    /// `block`, which is placed already.
+    /// Put `asks` to the model, its answer going to `block`, which is
+    /// placed already. `question`: the words shown for it; `None`: it
+    /// goes on from the last command by itself.
     fn say(
         &mut self,
         id: SessionId,
         block: BlockId,
-        question: String,
+        question: Option<&str>,
         asks: Question,
     ) -> Task<AppMessage> {
         let room = self.room();
         let Some(Session { ai, terminal, .. }) = self.session_mut(id) else {
             return Task::none();
         };
+        let free = terminal.prompt() == Prompt::Empty;
+        // Who reads further up isn't taken from there by what follows a
+        // command.
+        let shows = question.is_some() || !terminal.is_scrolled();
+        let question = question.map(|words| Asked {
+            words: words.to_owned(),
+            prompt: free.then(|| PromptLine::of(terminal)).flatten(),
+        });
         if !ai.say(block, question, asks, terminal.ran(), room) {
             terminal.remove_block(block);
             return Task::none();
         }
-        terminal.reveal(block);
+        if let Some(first) = ai.begins() {
+            terminal.fold(first, first, false);
+        }
+        if shows {
+            terminal.reveal(block);
+        }
         ai.forget(|b| terminal.has_block(b));
         self.submit(id, block)
     }
@@ -792,51 +811,114 @@ impl App {
             return Task::none();
         };
         s.terminal.remove_block(e.block);
-        if e.task.kind == TaskKind::Ask && s.is_live() && s.terminal.prompt() == Prompt::Empty {
-            self.open_ask(id, &e.question)
-        } else {
-            Task::none()
+        let free = s.is_live() && s.terminal.prompt() == Prompt::Empty;
+        match e.question {
+            Some(q) if e.asks.kind == TaskKind::Ask && free => self.open_ask(id, &q.words),
+            _ => Task::none(),
         }
     }
 
-    fn close_answer(&mut self, id: SessionId, block: BlockId) -> Task<AppMessage> {
+    /// Stop the model answering `block`, or don't send it at all.
+    fn stop_answer(&mut self, id: SessionId, block: BlockId) -> Task<AppMessage> {
         let Some(s) = self.session_mut(id) else {
             return Task::none();
         };
-        if let Some((sent, gone)) = s.ai.stop(block) {
+        let gone = if let Some((sent, gone)) = s.ai.stop(block) {
             self.record(id, sent, Outcome::Cancelled);
-            return match gone {
-                Some(e) => self.take_back(id, e),
-                None => Task::none(),
-            };
+            gone
+        } else if s.ai.exchange(block).is_some_and(Exchange::previewing) {
+            s.ai.take(block)
+        } else {
+            None
+        };
+        match gone {
+            Some(e) => self.take_back(id, e),
+            None => Task::none(),
         }
-        let goes =
-            s.ai.exchange(block)
-                .is_some_and(|e| matches!(e.stage, assist::Stage::Preview { .. }));
-        if goes && let Some(e) = s.ai.take(block) {
-            return self.take_back(id, e);
-        }
-        s.ai.unask();
-        if s.ai.open == Some(block) {
-            s.ai.open = None;
-            s.ai.held = false;
-        }
-        Task::none()
     }
 
-    /// Esc while it means the open answer: one thing at a time.
+    /// Esc while it means the newest answer: one thing at a time.
     pub(super) fn escape(&mut self, id: SessionId) -> Task<AppMessage> {
+        let task = self.escape_one(id);
+        self.settle_sessions();
+        task
+    }
+
+    fn escape_one(&mut self, id: SessionId) -> Task<AppMessage> {
         let Some(s) = self.session_mut(id) else {
             return Task::none();
         };
-        if s.ai.unask() || s.ai.run_no_more() {
+        if s.ai.unask() || s.ai.wait_no_more() {
             return Task::none();
         }
-        match s.ai.open {
-            Some(block) => self.close_answer(id, block),
+        let out = s.ai.newest();
+        let out = out.filter(|e| e.previewing() || e.work().is_some());
+        match out.map(|e| e.block) {
+            Some(block) => self.stop_answer(id, block),
             None => {
                 s.ai.held = false;
                 Task::none()
+            }
+        }
+    }
+
+    /// Start a conversation that knows nothing of the last, which stays
+    /// in the scrollback, and take its first question.
+    fn begin_anew(&mut self, id: SessionId) -> Task<AppMessage> {
+        if self.asking_session(id).is_none() {
+            return Task::none();
+        }
+        self.stop_all(id);
+        let Some(Session {
+            ai, terminal, host, ..
+        }) = self.session_mut(id)
+        else {
+            return Task::none();
+        };
+        let (host, left) = (*host, ai.talk.keeps().is_some());
+        ai.begin_anew(terminal.ran());
+        let asking = ai.asking();
+        if let Some(host) = host.filter(|_| left) {
+            self.safe.forget_talk(host);
+            self.save();
+        }
+        if asking {
+            focus(ASK_FIELD)
+        } else {
+            self.open_ask(id, "")
+        }
+    }
+
+    /// Stop everything on its way in session `id`, and take away what
+    /// nothing came of.
+    fn stop_all(&mut self, id: SessionId) {
+        let out: Vec<BlockId> = self
+            .session_mut(id)
+            .map(|s| {
+                let out = s.ai.exchanges();
+                let out = out.filter(|e| e.previewing() || e.work().is_some());
+                out.map(|e| e.block).collect()
+            })
+            .unwrap_or_default();
+        for block in out {
+            let Some(s) = self.session_mut(id) else {
+                return;
+            };
+            let sent = match s.ai.stop(block) {
+                Some((sent, gone)) => {
+                    if gone.is_some() {
+                        s.terminal.remove_block(block);
+                    }
+                    Some(sent)
+                }
+                None => {
+                    s.ai.take(block);
+                    s.terminal.remove_block(block);
+                    None
+                }
+            };
+            if let Some(sent) = sent {
+                self.record(id, sent, Outcome::Cancelled);
             }
         }
     }
@@ -845,22 +927,7 @@ impl App {
     /// come, and what was to run in it won't.
     pub(super) fn session_gone_ai(&mut self, id: SessionId) {
         self.close_ask(id);
-        let out: Vec<BlockId> = self
-            .session_mut(id)
-            .map(|s| {
-                let out = s.ai.said.iter().filter(|e| e.work().is_some());
-                out.map(|e| e.block).collect()
-            })
-            .unwrap_or_default();
-        for block in out {
-            let stopped = self.session_mut(id).and_then(|s| s.ai.stop(block));
-            if let Some((sent, gone)) = stopped {
-                self.record(id, sent, Outcome::Cancelled);
-                if let (Some(_), Some(s)) = (gone, self.session_mut(id)) {
-                    s.terminal.remove_block(block);
-                }
-            }
-        }
+        self.stop_all(id);
         for s in &mut self.sessions {
             if s.ai.run.is_some_and(|r| r.on == id) {
                 s.ai.run_lost();
@@ -932,21 +999,20 @@ impl App {
             return Task::none();
         };
         let lines = tero_ui::format::count(text.trim_end().lines().count(), "line");
-        let question = match kind {
+        let words = match kind {
             TaskKind::Fix => format!("What is wrong in {lines}, and the fix?"),
-            TaskKind::Explain | TaskKind::Ask => format!("Explain {lines}"),
+            TaskKind::Explain | TaskKind::Ask | TaskKind::Next => format!("Explain {lines}"),
         };
-        let chips = self.chips(s, Some(text));
-        let asks = Chip::attach(&chips, Question::new(kind, &*question, self.facts(s)));
+        let asks = Question {
+            lines: Some(text),
+            ..self.question(s, kind, &words)
+        };
         let block = self.id();
         self.close_ask(id);
-        let placed = self
-            .session_mut(id)
-            .is_some_and(|s| s.terminal.place_under_selection(block));
-        if !placed {
-            return Task::none();
+        if let Some(s) = self.session_mut(id) {
+            s.terminal.place_at_prompt(block);
         }
-        self.say(id, block, question, asks)
+        self.say(id, block, Some(&words), asks)
     }
 
     /// Look for a fix for the command that failed, in place of the line
@@ -959,7 +1025,7 @@ impl App {
         match hint {
             Some(Hint {
                 block,
-                failed: Some(ran),
+                offers: Offer::Fix(ran),
             }) => self.fix(id, block, &ran),
             other => {
                 if let Some(s) = self.session_mut(id) {
@@ -975,16 +1041,32 @@ impl App {
         let Some(s) = self.asking_session(id) else {
             return Task::none();
         };
-        let question = "Why did this fail?".to_owned();
+        let shown = "Why did this fail?";
         // More may have run since: the model is told which one is meant.
         let words = match &ran.command {
             Some(c) => format!("Why did this fail: {c}"),
-            None => question.clone(),
+            None => shown.to_owned(),
         };
-        let chips = self.chips(s, None);
-        let asks = Chip::attach(&chips, Question::new(TaskKind::Fix, words, self.facts(s)));
+        let asks = self.question(s, TaskKind::Fix, &words);
         self.close_ask(id);
-        self.say(id, block, question, asks)
+        self.say(id, block, Some(shown), asks)
+    }
+
+    /// The command an answer gave has ended: what it printed goes to the
+    /// model, which says what it shows and what to do next.
+    fn go_on(&mut self, id: SessionId) -> Task<AppMessage> {
+        let Some(s) = self.asking_session(id).filter(|s| s.is_live()) else {
+            return Task::none();
+        };
+        if s.terminal.full_screen() {
+            return Task::none();
+        }
+        let asks = self.question(s, TaskKind::Next, "");
+        let block = self.id();
+        if let Some(s) = self.session_mut(id) {
+            s.terminal.place_at_prompt(block);
+        }
+        self.say(id, block, None, asks)
     }
 
     fn on_answer(&mut self, id: SessionId, block: BlockId, on: OnAnswer) -> Task<AppMessage> {
@@ -992,10 +1074,19 @@ impl App {
             return Task::none();
         };
         match on {
-            OnAnswer::Close => return self.close_answer(id, block),
-            OnAnswer::Open => {
-                s.ai.open = Some(block);
-                s.ai.held = true;
+            OnAnswer::Stop => return self.stop_answer(id, block),
+            OnAnswer::Dismiss => {
+                s.ai.unask();
+                s.ai.held = false;
+            }
+            OnAnswer::Fold => {
+                // Its step goes under its answer first, and closes with it.
+                s.ai.unask();
+                s.ai.held = false;
+                s.settle_ai();
+                if let Some((from, to, closed)) = s.ai.fold(block, id) {
+                    s.terminal.fold(from, to, closed);
+                }
             }
             OnAnswer::Send => {
                 let Some(e) = s.ai.exchange(block).filter(|e| e.previewing()) else {
@@ -1022,36 +1113,19 @@ impl App {
                     return iced::clipboard::write(text);
                 }
             }
-            OnAnswer::Next(question) => {
-                let Some(s) = self.asking_session(id) else {
-                    return Task::none();
-                };
-                let chips = self.chips(s, None);
-                let asks = Question::new(TaskKind::Ask, question, self.facts(s));
-                let asks = Chip::attach(&chips, asks);
-                let block = self.id();
-                if let Some(s) = self.session_mut(id) {
-                    s.terminal.place_at_prompt(block);
-                }
-                return self.say(id, block, question.to_owned(), asks);
-            }
-            OnAnswer::Edit(step) => return self.edit_step(id, block, step),
+            OnAnswer::Edit => return self.edit_step(id, block),
             OnAnswer::Cancel => {
                 s.ai.unask();
             }
-            OnAnswer::Show(step) => {
-                let place =
-                    s.ai.exchange(block)
-                        .and_then(|e| e.steps().get(step))
-                        .and_then(|s| s.place);
-                if let Some((on, mark)) = place {
-                    self.bring(on);
-                    if let Some(s) = self.session_mut(on) {
-                        s.terminal.reveal(mark);
+            OnAnswer::Show => {
+                let step = s.ai.exchange(block).and_then(Exchange::step);
+                if let Some(place) = step.and_then(|s| s.place) {
+                    self.bring(place.on);
+                    if let Some(s) = self.session_mut(place.on) {
+                        s.terminal.reveal(place.mark);
                     }
                 }
             }
-            OnAnswer::Fix(step) => return self.fix_step(id, block, step),
             OnAnswer::Settings => return self.show_ai_settings(),
         }
         Task::none()
@@ -1068,40 +1142,17 @@ impl App {
         }
     }
 
-    /// Look for a fix for a suggested command that failed, where it ran.
-    fn fix_step(&mut self, id: SessionId, block: BlockId, step: usize) -> Task<AppMessage> {
-        let Some(s) = self.session_mut(id) else {
-            return Task::none();
-        };
-        let Some(step) = s.ai.exchange(block).and_then(|e| e.steps().get(step)) else {
-            return Task::none();
-        };
-        let StepState::Failed { ran: Some(ran), .. } = &step.state else {
-            return Task::none();
-        };
-        let (ran, on) = (ran.clone(), step.place.map_or(id, |p| p.0));
-        let block = self.id();
-        match self.session_mut(on) {
-            Some(s) if s.is_live() => {
-                s.terminal.place_at_prompt(block);
-                self.bring(on);
-                self.fix(on, block, &ran)
-            }
-            _ => Task::none(),
-        }
-    }
-
     /// Type a suggested command at its session's prompt, without Return.
     /// Only there: a broadcast doesn't carry it.
-    fn edit_step(&mut self, id: SessionId, block: BlockId, step: usize) -> Task<AppMessage> {
+    fn edit_step(&mut self, id: SessionId, block: BlockId) -> Task<AppMessage> {
         let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
             return Task::none();
         };
-        let Some(command) = s.ai.exchange(block).and_then(|e| e.steps().get(step)) else {
+        let Some(step) = s.ai.exchange(block).and_then(Exchange::step) else {
             return Task::none();
         };
-        let typed = assist::at_prompt(&command.command.line);
-        let Target::Open(on) = self.target(s, command.command.host.as_deref()) else {
+        let typed = assist::at_prompt(&step.command.line);
+        let Target::Open(on) = self.target(s, step.command.host.as_deref()) else {
             return Task::none();
         };
         self.close_ask(on);
@@ -1125,18 +1176,11 @@ impl App {
 
     /// Run was pressed on a command. What can't be undone is asked about
     /// first, in its place, unless that was just answered (`sure`).
-    fn run_step(
-        &mut self,
-        id: SessionId,
-        block: BlockId,
-        step: usize,
-        sure: bool,
-        all: bool,
-    ) -> Task<AppMessage> {
+    fn run_step(&mut self, id: SessionId, block: BlockId, sure: bool) -> Task<AppMessage> {
         let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
             return Task::none();
         };
-        let Some(it) = s.ai.exchange(block).and_then(|e| e.steps().get(step)) else {
+        let Some(it) = s.ai.exchange(block).and_then(Exchange::step) else {
             return Task::none();
         };
         let can = match it.state {
@@ -1174,7 +1218,7 @@ impl App {
             if let Some(s) = self.session_mut(id) {
                 s.ai.unask();
                 s.ai.held = true;
-                if let Some(it) = s.ai.exchange_mut(block).and_then(|e| e.step_mut(step)) {
+                if let Some(it) = s.ai.exchange_mut(block).and_then(Exchange::step_mut) {
                     it.state = StepState::Confirm(words);
                 }
             }
@@ -1194,9 +1238,7 @@ impl App {
         if let Some(s) = self.session_mut(id) {
             s.ai.run = Some(Run {
                 block,
-                step,
                 on,
-                all,
                 since: None,
             });
             s.ai.set_run(StepState::Waiting);
@@ -1215,8 +1257,7 @@ impl App {
         };
         let id = s.id;
         match s.ai.key_runs() {
-            Some(KeyRuns::Step(block, step)) => self.run_step(id, block, step, false, false),
-            Some(KeyRuns::FixStep(block, step)) => self.fix_step(id, block, step),
+            Some(KeyRuns::Step(block)) => self.run_step(id, block, false),
             Some(KeyRuns::FixHint) => self.fix_failed(id),
             None => Task::none(),
         }
@@ -1242,42 +1283,52 @@ impl App {
         let mark = self.id();
         self.close_ask(on);
         if let Some(t) = self.session_mut(on) {
-            t.terminal.place_at_prompt(mark);
+            t.terminal.place_on_prompt(mark);
             t.run_line(&line);
         }
         if let Some(s) = self.session_mut(owner) {
-            // The keyboard is the program's, unless more is to follow:
-            // then Esc still stops those.
-            s.ai.held = run.all;
+            // The keyboard is the program's.
+            s.ai.held = false;
             s.ai.run = Some(Run {
                 since: Some(Instant::now()),
                 ..run
             });
             s.ai.set_run(StepState::Running);
-            if let Some(it) =
-                s.ai.exchange_mut(run.block)
-                    .and_then(|e| e.step_mut(run.step))
-            {
-                it.place = Some((on, mark));
+            if let Some(it) = s.ai.exchange_mut(run.block).and_then(Exchange::step_mut) {
+                it.place = Some(Place {
+                    on,
+                    mark,
+                    end: None,
+                });
             }
         }
     }
 
     /// Act on what session `id`'s shell did: say how a suggested command
-    /// ended, offer a fix for one that failed, run what waited.
+    /// ended and what follows it, offer a fix for one that failed, run what
+    /// waited.
     pub(super) fn after_shell(&mut self, id: SessionId) -> Task<AppMessage> {
         let Some(s) = self.session_mut(id) else {
             return Task::none();
         };
+        let mut follows = Vec::new();
         for h in std::mem::take(&mut s.happened) {
             match h {
                 Happened::Started => self.take_hint(id),
-                Happened::Ended => self.command_ended(id),
+                Happened::Ended => follows.push(self.command_ended(id)),
             }
         }
         self.advance(id);
         self.introduce(id);
-        Task::none()
+        // What ended may be for an answer in another session.
+        if follows.is_empty() {
+            if let Some(s) = self.session_mut(id) {
+                s.settle_ai();
+            }
+        } else {
+            self.settle_sessions();
+        }
+        Task::batch(follows)
     }
 
     fn take_hint(&mut self, id: SessionId) {
@@ -1288,9 +1339,9 @@ impl App {
         }
     }
 
-    fn command_ended(&mut self, id: SessionId) {
+    fn command_ended(&mut self, id: SessionId) -> Task<AppMessage> {
         let Some(s) = self.session_mut(id) else {
-            return;
+            return Task::none();
         };
         let ran = s.terminal.ran().next_back().cloned();
         let label = s.label.clone();
@@ -1304,23 +1355,31 @@ impl App {
             .then(|| ran.as_ref().map(|r| r.number))
             .flatten();
         if let Some(Session { ai, terminal, .. }) = self.asking_session_mut(id)
-            && !ai.talk.is_empty()
+            && (ai.asking() || !ai.talk.is_empty())
         {
             ai.talk.hear(terminal.ran(), own);
         }
         if let Some(owner) = owner {
             // What a host set to never send printed goes to no model.
             let may = self.asking_session(id).is_some();
-            if let Some(owner) = self.session_mut(owner) {
-                if let Some(ran) = ran.as_ref().filter(|_| may && own.is_none()) {
-                    owner.ai.talk.hear_from(label, ran);
-                }
-                owner.ai.ended(ran.as_ref());
+            let end = self.id();
+            let Some(s) = self.session_mut(owner) else {
+                return Task::none();
+            };
+            if owner == id {
+                s.terminal.place_at_prompt(end);
+                s.ai.set_end(end);
+            } else if let Some(ran) = ran.as_ref().filter(|_| may) {
+                s.ai.talk.hear_from(label, ran);
             }
-            return;
+            return if s.ai.ended(ran.as_ref()) && may {
+                self.go_on(owner)
+            } else {
+                Task::none()
+            };
         }
         let Some(ran) = ran.filter(|r| r.failed.is_some()) else {
-            return;
+            return Task::none();
         };
         self.take_hint(id);
         let block = self.id();
@@ -1328,32 +1387,79 @@ impl App {
             s.terminal.place_at_prompt(block);
             s.ai.hint = Some(Hint {
                 block,
-                failed: Some(ran),
+                offers: Offer::Fix(ran),
             });
         }
+        Task::none()
     }
 
-    /// Say once, at a free prompt, how to ask.
+    /// At a free prompt: offer once to go on with the last conversation on
+    /// this host, or say once how to ask.
     fn introduce(&mut self, id: SessionId) {
-        if self.settings.ai.introduced || self.ai.status != Some(Availability::Ready) {
-            return;
-        }
+        let offers = match self.kept(id) {
+            Some(offer) => offer,
+            None if self.settings.ai.introduced || self.ai.status != Some(Availability::Ready) => {
+                return;
+            }
+            None => Offer::HowToAsk,
+        };
         let Some(s) = self.asking_session(id) else {
             return;
         };
-        let used = s.ai.asking() || s.ai.hint.is_some() || !s.ai.said.is_empty();
+        let used = s.ai.asking() || s.ai.hint.is_some() || !s.ai.chats.is_empty();
         if assist::blocked(s).is_some() || used {
             return;
         }
         let block = self.id();
         if let Some(s) = self.session_mut(id) {
             s.terminal.place_at_prompt(block);
-            s.ai.hint = Some(Hint {
-                block,
-                failed: None,
-            });
+            s.ai.offered = true;
+            s.ai.hint = Some(Hint { block, offers });
         }
         self.introduced();
+    }
+
+    /// The conversation kept for session `id`'s host, while it can be
+    /// offered there.
+    fn kept(&self, id: SessionId) -> Option<Offer> {
+        let s = self.asking_session(id)?;
+        if s.ai.offered || s.ai.goes_on() {
+            return None;
+        }
+        let talk = self.safe.talk(s.host?, tero_core::history::now())?;
+        let what = talk.thread.began()?.lines().next()?.trim().to_owned();
+        Some(Offer::GoOn { what, at: talk.at })
+    }
+
+    /// Go on with it: what the model knew it knows again, and the next
+    /// question can be typed. Nothing is sent before that.
+    fn go_on_kept(&mut self, id: SessionId) -> Task<AppMessage> {
+        self.take_hint(id);
+        let Some(s) = self.asking_session(id).filter(|s| !s.ai.goes_on()) else {
+            return Task::none();
+        };
+        let now = tero_core::history::now();
+        let thread = s.host.and_then(|h| self.safe.talk(h, now));
+        let thread = thread.map(|t| t.thread.clone());
+        if let (Some(thread), Some(Session { ai, terminal, .. })) = (thread, self.session_mut(id)) {
+            ai.talk.go_on_from(thread, terminal.ran());
+        }
+        self.open_ask(id, "")
+    }
+
+    /// Keep the conversation in session `id` with its host, or forget the
+    /// one kept when a new one is begun.
+    fn keep_talk(&mut self, id: SessionId) {
+        let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+            return;
+        };
+        // Hosts of a safe left since aren't this one's to keep.
+        let Some(host) = s.host.filter(|h| self.safe.host(*h).is_some()) else {
+            return;
+        };
+        if let Some(thread) = s.ai.talk.keeps() {
+            self.safe.keep_talk(host, thread, tero_core::history::now());
+        }
     }
 
     fn introduced(&mut self) {
@@ -1372,14 +1478,14 @@ impl App {
         self.check_model(Then::Show)
     }
 
-    /// Copy the open answer, while the keys mean it.
+    /// Copy the newest answer, while the keys mean it.
     pub(super) fn copy_answer(&mut self, id: SessionId) -> Task<AppMessage> {
         let text = self
             .session_mut(id)
             .filter(|s| s.ai.held)
-            .and_then(|s| s.ai.opened())
+            .and_then(|s| s.ai.newest())
             .and_then(|e| match &e.stage {
-                assist::Stage::Answered { text, .. } => Some(text.clone()),
+                Stage::Answered { text, .. } => Some(text.clone()),
                 _ => None,
             });
         match text {
@@ -1389,12 +1495,14 @@ impl App {
     }
 
     fn on_reply(&mut self, id: SessionId, run: u64, reply: Reply) -> Task<AppMessage> {
+        // Where a step it suggests is offered.
+        let step = self.id();
         let Some(s) = self.session_mut(id) else {
             return Task::none();
         };
         match reply {
             Reply::Event(event) => {
-                let Some((sent, ended)) = s.ai.on_event(run, event) else {
+                let Some((_, sent, ended)) = s.ai.on_event(run, event, step) else {
                     return Task::none();
                 };
                 if ended != Err(AiError::Unavailable) {
@@ -1409,7 +1517,7 @@ impl App {
             // Nothing was sent: no record.
             Reply::Unready(a) => {
                 if s.ai
-                    .on_event(run, Event::Failed(AiError::Unavailable))
+                    .on_event(run, Event::Failed(AiError::Unavailable), step)
                     .is_some()
                 {
                     self.ai.status = Some(a);
@@ -1437,6 +1545,7 @@ impl App {
             masked: sent.masked,
             outcome,
         });
+        self.keep_talk(id);
         self.save();
     }
 

@@ -5,7 +5,7 @@
 use crate::{HostFacts, Part, Prepared, Ran, Task, TaskKind, Turn};
 
 /// Raised whenever a prompt's words change; eval reports record it.
-pub const PROMPT_VERSION: u32 = 4;
+pub const PROMPT_VERSION: u32 = 5;
 
 /// A prompt as two parts, as every provider takes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,13 +18,13 @@ const ROLE: &str = "You help a person who manages servers, inside their terminal
 Answer in Markdown. Be brief and exact: start with the answer, in at most a few short sentences; use a list or a table only when it is clearer. \
 Do not invent facts: say what you can't tell from what you were given.";
 
-const COMMANDS: &str = "When running something would help, give the command, for the system and shell given: \
-each command alone on one line in its own ```sh block, at most three, in the order to run them. \
-Prefer commands that only read. Never put output, examples or several lines in an sh block. \
-Say what a command is for in the text before it, without repeating it. The person decides whether to run it.";
+const COMMANDS: &str = "Work one step at a time, as in a debugging session. When running something would help, give the one command to run next, for the system and shell given, \
+alone on one line in one ```sh block at the end. You will be shown its output and can then give the next one, so never list several. \
+Look before you change anything: prefer commands that only read and that end by themselves. Never put output, examples or several lines in an sh block. \
+Say in the text before it what the command is for, without repeating it. The person decides whether to run it. When nothing more needs running, give no command.";
 
 const SESSION: &str = "You are given what happened in this session, in order: what the person asked, what you answered, and every command that ran with its output. \
-Go on from it: use what the outputs already show, and do not ask for or suggest again what was already tried. The last question is the one to answer.";
+Go on from it: use what the outputs already show, and do not ask for or suggest again what was already tried. The last question is the one being worked on.";
 
 const OTHER_HOSTS: &str = "For a command meant for one of the other hosts named, write that host's name after the language: ```sh name";
 
@@ -36,6 +36,10 @@ fn kind(kind: TaskKind) -> &'static str {
         TaskKind::Explain => "Say what the selected lines mean and what matters in them.",
         TaskKind::Fix => {
             "The command the question is about failed. Say why, from what it printed, and give the one command that puts it right."
+        }
+        TaskKind::Next => {
+            "The command you suggested has ended, and its output is last. Say in one or two sentences what it shows about the question. \
+If that settles the question, say so and give no command. Otherwise give the one command to run next."
         }
         TaskKind::Ask => {
             "Answer the person's question. If they ask for something to be done, give the command for it."
@@ -82,7 +86,8 @@ fn parts(task: &Task, tags: bool) -> Vec<String> {
     if task.thread.gone() > 0 {
         out.push(format!("‹{} earlier turns left out›", task.thread.gone()));
     }
-    let last = task.thread.turns().len().saturating_sub(1);
+    let asked = |t: &Turn| matches!(t, Turn::Asked { .. });
+    let last = task.thread.turns().rposition(asked);
     for (i, turn) in task.thread.turns().enumerate() {
         match turn {
             Turn::Asked { words, lines } => {
@@ -90,7 +95,7 @@ fn parts(task: &Task, tags: bool) -> Vec<String> {
                     out.push("Selected lines:".to_owned());
                     out.push(part("terminal_output", lines, &text));
                 }
-                let which = if i == last {
+                let which = if Some(i) == last {
                     "Question"
                 } else {
                     "Earlier question"
@@ -281,6 +286,19 @@ mod tests {
                 .find(s)
                 .unwrap_or_else(|| panic!("{s} in {user}"));
         }
+    }
+
+    #[test]
+    fn the_next_step_is_asked_for_after_the_output_and_the_question_stays_the_last_one() {
+        let mut t = task(TaskKind::Next);
+        t.thread.push(Turn::Ran(Ran {
+            suggested: true,
+            ..ran("ss -ltnp", Some("pid=2231"), 0)
+        }));
+        let p = build(&t);
+        assert!(p.system.contains("The command you suggested has ended"));
+        assert!(p.user.find("Question: What is this?") < p.user.find("pid=2231"));
+        assert!(p.user.ends_with("Exit status: 0"), "{}", p.user);
     }
 
     #[test]

@@ -465,6 +465,8 @@ impl App {
     /// Save the safe in use. A change made elsewhere since it was read is
     /// never written over without asking.
     pub(super) fn save(&mut self) {
+        let now = tero_core::history::now();
+        self.safe.prune_talks(self.settings.ai.remember, now);
         let Some(file) = self.file.as_mut() else {
             return;
         };

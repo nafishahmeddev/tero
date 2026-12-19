@@ -7,6 +7,12 @@ use iced::{Background, Color, border};
 /// never louder than the text beside it.
 const RAIL: f32 = 0.45;
 
+/// The conversation's line, beside a terminal's own rows too.
+pub fn rail(theme: &Theme) -> Color {
+    let c = &theme.colors;
+    c.band.mix(c.accent.solid, RAIL)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Class {
     #[default]
@@ -19,8 +25,6 @@ pub enum Class {
     Rail,
     /// The dot where it begins.
     RailStart,
-    /// The lit segment of a working answer's progress line.
-    AiProgress,
     /// Sidebar / secondary panels.
     Panel,
     /// Grouped content on a panel.
@@ -129,15 +133,10 @@ impl Catalog for Theme {
                 ..Style::default()
             },
             Class::Rail => Style {
-                background: bg(c.band.mix(c.accent.solid, RAIL)),
+                background: bg(rail(self)),
                 ..Style::default()
             },
             Class::RailStart => Style {
-                background: bg(c.accent.solid),
-                border: border::rounded(radius::FULL),
-                ..Style::default()
-            },
-            Class::AiProgress => Style {
                 background: bg(c.accent.solid),
                 border: border::rounded(radius::FULL),
                 ..Style::default()

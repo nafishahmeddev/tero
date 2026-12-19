@@ -369,7 +369,14 @@ impl App {
         );
         match settings::update(&mut self.preferences, &self.settings, msg) {
             settings::Action::None => {}
-            settings::Action::Changed(next) => self.apply_settings(next),
+            settings::Action::Changed(next) => {
+                let forget = self.settings.ai.remember && !next.ai.remember;
+                self.apply_settings(next);
+                if forget {
+                    // What was kept goes at once, not with the next save.
+                    self.save();
+                }
+            }
             settings::Action::Ai(a) => return self.on_ai_setting(a),
             settings::Action::Safe(m) => return self.on_safe(m),
         }

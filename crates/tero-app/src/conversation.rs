@@ -6,6 +6,7 @@ use tero_ai::{
     prepare,
 };
 use tero_term::Ran;
+use tero_ui::components::first_words;
 
 /// `text` ready to be sent, unless nothing is left of it.
 pub fn ready(text: &str, source: Source) -> Option<Prepared> {
@@ -22,8 +23,6 @@ pub struct Question {
     /// The folder the shell is in.
     pub folder: Option<String>,
     pub host: HostFacts,
-    /// All that happened before goes with it.
-    pub goes_on: bool,
 }
 
 impl Question {
@@ -34,7 +33,6 @@ impl Question {
             lines: None,
             folder: None,
             host,
-            goes_on: true,
         }
     }
 
@@ -61,6 +59,60 @@ fn turn(r: &Ran, suggested: bool, on: Option<String>) -> Turn {
         suggested,
         on,
     })
+}
+
+/// What one of the things a model sees is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Question,
+    Answer,
+    Command,
+}
+
+/// One thing a model sees, for the list of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub id: TurnId,
+    pub kind: Kind,
+    /// Its first words, or the command.
+    pub what: String,
+    pub size: usize,
+    /// Its text was left out to make room.
+    pub left_out: bool,
+    /// It always goes: the question it all began with.
+    pub stays: bool,
+}
+
+fn entry(id: TurnId, turn: &Turn, stays: bool) -> Entry {
+    let first = |p: &Prepared| {
+        let line = p.text().lines().find(|l| !l.trim().is_empty());
+        line.unwrap_or_default().trim().to_owned()
+    };
+    let (kind, what, part) = match turn {
+        Turn::Asked { words, lines } => (Kind::Question, first(words), lines),
+        Turn::Said { text, .. } => {
+            let what = text.text().map(|p| first_words(p.text()));
+            (Kind::Answer, what.unwrap_or_default(), text)
+        }
+        Turn::Ran(r) => {
+            let what = r.command.as_ref().map(first);
+            (Kind::Command, what.unwrap_or_default(), &r.output)
+        }
+    };
+    let what = match kind {
+        _ if !what.is_empty() => what,
+        Kind::Question => "A question".to_owned(),
+        Kind::Answer => "An answer".to_owned(),
+        Kind::Command => "A command".to_owned(),
+    };
+    Entry {
+        id,
+        kind,
+        what,
+        size: turn.len(),
+        left_out: *part == Part::LeftOut,
+        stays,
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -95,64 +147,82 @@ impl Conversation {
         q.turn().map(|t| self.thread.push(t))
     }
 
-    /// `q`, the last thing asked, as the model is given it: at most
-    /// `room` bytes.
-    pub fn task(&self, q: &Question, room: usize) -> Option<Task> {
-        let thread = if q.goes_on {
-            self.thread.clone()
-        } else {
-            let mut alone = Thread::default();
-            alone.push(q.turn()?);
-            alone
-        };
-        let folder = q.folder.as_deref().and_then(|f| ready(f, Source::Line));
-        Some(
-            Task {
-                kind: q.kind,
-                thread,
-                folder,
-                host: q.host.clone(),
-            }
-            .fit(room),
-        )
+    /// `q`, the last thing asked or what follows the last command, as the
+    /// model is given it: at most `room` bytes.
+    pub fn task(&self, q: &Question, room: usize) -> Task {
+        Task {
+            kind: q.kind,
+            thread: self.thread.clone(),
+            folder: q.folder.as_deref().and_then(|f| ready(f, Source::Line)),
+            host: q.host.clone(),
+        }
+        .fit(room)
     }
 
-    /// Add what the model said, with its `commands`.
-    pub fn answer<'a>(&mut self, text: &str, commands: impl Iterator<Item = &'a str>) {
+    /// Add what the model said, with the `command` it gave.
+    pub fn answer(&mut self, text: &str, command: Option<&str>) {
+        let command = command.and_then(|c| ready(c, Source::Line));
         self.thread.push(Turn::Said {
             text: ready(text, Source::Selection).into(),
-            commands: commands.filter_map(|c| ready(c, Source::Line)).collect(),
+            commands: command.into_iter().collect(),
         });
     }
 
-    /// A question was never sent, or is asked again.
-    pub fn take_back(&mut self, asked: TurnId) {
-        self.thread.take(asked);
+    /// Take a turn out: a question that was never sent or is asked again,
+    /// or what the person doesn't want sent.
+    pub fn take_out(&mut self, turn: TurnId) {
+        self.thread.take(turn);
     }
 
-    /// What a model with `room` would see of it, with `ran`.
-    pub fn sight<'a>(&self, ran: impl Iterator<Item = &'a Ran>, room: usize) -> Sight {
-        let mut now = self.clone();
-        now.hear(ran, None);
-        now.thread.fit(room).sight()
+    /// Start anew: nothing that happened so far, `ran` included, is sent
+    /// again.
+    pub fn begin_anew<'a>(&mut self, ran: impl Iterator<Item = &'a Ran>) {
+        self.hear(ran, None);
+        self.thread = Thread::default();
+    }
+
+    /// Go on from `thread`, kept from before: nothing `ran` so far in this
+    /// session is part of it.
+    pub fn go_on_from<'a>(&mut self, thread: Thread, ran: impl Iterator<Item = &'a Ran>) {
+        self.begin_anew(ran);
+        self.thread = thread;
+    }
+
+    /// What is worth keeping of it: nothing before the first answer.
+    pub fn keeps(&self) -> Option<&Thread> {
+        let said = |t: &Turn| matches!(t, Turn::Said { .. });
+        self.thread.turns().any(said).then_some(&self.thread)
+    }
+
+    /// What a model with `room` sees of it.
+    pub fn sight(&self, room: usize) -> Sight {
+        self.thread.fit(room).sight()
+    }
+
+    /// The same one by one, oldest first.
+    pub fn entries(&self, room: usize) -> Vec<Entry> {
+        let all = self.thread.fit(room);
+        let asked = |(id, t): (TurnId, &Turn)| matches!(t, Turn::Asked { .. }).then_some(id);
+        let first = all.entries().find_map(asked);
+        let of = |(id, t)| entry(id, t, Some(id) == first);
+        all.entries().map(of).collect()
     }
 }
 
 /// The kinds of text a request sends. Agreeing to one kind says nothing
-/// of another.
+/// of another. What was said before is of the same kinds, agreed to when
+/// it went.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Kinds {
     words: bool,
     folder: bool,
     ran: bool,
     selection: bool,
-    earlier: bool,
 }
 
 impl Kinds {
     pub fn of(task: &Task) -> Self {
         let any = |f: fn(&Turn) -> bool| task.thread.turns().any(f);
-        let asked = |t: &&Turn| matches!(t, Turn::Asked { .. });
         Self {
             words: true,
             folder: task.folder.is_some(),
@@ -166,7 +236,6 @@ impl Kinds {
                     }
                 )
             }),
-            earlier: task.thread.turns().filter(asked).count() > 1,
         }
     }
 
@@ -175,7 +244,6 @@ impl Kinds {
             && (!self.folder || o.folder)
             && (!self.ran || o.ran)
             && (!self.selection || o.selection)
-            && (!self.earlier || o.earlier)
     }
 
     pub fn or(self, o: Self) -> Self {
@@ -184,7 +252,6 @@ impl Kinds {
             folder: self.folder || o.folder,
             ran: self.ran || o.ran,
             selection: self.selection || o.selection,
-            earlier: self.earlier || o.earlier,
         }
     }
 }
@@ -210,8 +277,7 @@ pub mod tests {
     }
 
     fn sent(c: &Conversation, q: &Question) -> String {
-        let task = c.task(q, usize::MAX).expect("task");
-        tero_ai::prompt::shown(&task)
+        tero_ai::prompt::shown(&c.task(q, usize::MAX))
     }
 
     #[test]
@@ -220,7 +286,7 @@ pub mod tests {
         let mut all = vec![ran(1, "curl localhost", "502\n", 0)];
         c.hear(all.iter(), None);
         c.ask(&ask("why 502?"));
-        c.answer("Look at it.", ["systemctl status api"].into_iter());
+        c.answer("Look at it.", Some("systemctl status api"));
         all.push(ran(2, "systemctl status api", "failed\n", 3));
         c.hear(all.iter(), Some(2));
         all.push(ran(3, "ls", "a b\n", 0));
@@ -255,19 +321,16 @@ pub mod tests {
     }
 
     #[test]
-    fn a_question_can_go_alone_and_one_taken_back_is_not_remembered() {
+    fn what_is_taken_out_is_not_sent() {
         let mut c = Conversation::default();
         c.hear([ran(1, "ls", "a b", 0)].iter(), None);
-        let alone = Question {
-            goes_on: false,
-            ..ask("what is a cron job?")
-        };
-        let id = c.ask(&alone).expect("asked");
-        assert!(!sent(&c, &alone).contains("a b"));
-        c.take_back(id);
+        let id = c.ask(&ask("what is a cron job?")).expect("asked");
+        c.take_out(id);
         let q = ask("and?");
         c.ask(&q);
-        assert!(!sent(&c, &q).contains("cron"));
+        assert!(!sent(&c, &q).contains("cron") && sent(&c, &q).contains("a b"));
+        c.take_out(c.entries(usize::MAX)[0].id);
+        assert!(!sent(&c, &q).contains("a b"));
         assert!(c.ask(&ask("  ")).is_none());
     }
 
@@ -284,15 +347,42 @@ pub mod tests {
     #[test]
     fn what_it_sees_is_what_is_sent() {
         let mut c = Conversation::default();
-        c.ask(&ask("why?"));
-        c.answer("So.", [].into_iter());
+        let q = ask("why?");
+        c.ask(&q);
+        c.answer("\nSo.\nMore.", None);
         let much = "x y z\n".repeat(70);
         let all: Vec<Ran> = (1..=6).map(|n| ran(n, "make", &much, 0)).collect();
-        let s = c.sight(all.iter(), usize::MAX);
+        c.hear(all.iter(), None);
+        let s = c.sight(usize::MAX);
         assert_eq!((s.commands, s.answers, s.left_out), (6, 1, 0));
-        let s = c.sight(all.iter(), 2500);
+        let s = c.sight(2500);
         assert!(s.left_out > 0 && s.size <= 2500);
-        assert!(!format!("{c:?}").contains("make"), "only looked at");
+        assert_eq!(s, c.task(&q, 2500).thread.sight());
+        let list = c.entries(2500);
+        let kinds: Vec<_> = list.iter().take(3).map(|e| e.kind).collect();
+        assert_eq!(kinds, [Kind::Question, Kind::Answer, Kind::Command]);
+        assert!(list[0].stays && list[1..].iter().all(|e| !e.stays));
+        assert_eq!(list.iter().filter(|e| e.left_out).count(), s.left_out);
+    }
+
+    #[test]
+    fn a_new_conversation_knows_nothing_of_what_came_before() {
+        let mut c = Conversation::default();
+        let mut all = vec![ran(1, "ls", "a b", 0)];
+        c.hear(all.iter(), None);
+        c.ask(&ask("what is this?"));
+        all.push(ran(2, "cat old", "secret plans", 0));
+        c.begin_anew(all.iter());
+        assert!(c.is_empty());
+        all.push(ran(3, "uptime", "up 3 days", 0));
+        c.hear(all.iter(), None);
+        let q = ask("and now?");
+        c.ask(&q);
+        let shown = sent(&c, &q);
+        assert!(shown.contains("up 3 days"));
+        for old in ["a b", "what is this", "secret plans"] {
+            assert!(!shown.contains(old), "{old} in {shown}");
+        }
     }
 
     #[test]
@@ -300,10 +390,10 @@ pub mod tests {
         let q = ask("why?");
         let mut c = Conversation::default();
         c.ask(&q);
-        let words = Kinds::of(&c.task(&q, usize::MAX).expect("task"));
+        let words = Kinds::of(&c.task(&q, usize::MAX));
         assert!(!words.within(Kinds::default()) && words.within(words));
         c.hear([ran(1, "ls", "a", 0)].iter(), None);
-        let more = Kinds::of(&c.task(&q, usize::MAX).expect("task"));
+        let more = Kinds::of(&c.task(&q, usize::MAX));
         assert!(!more.within(words) && words.within(more));
         assert_eq!(words.or(more), more);
     }

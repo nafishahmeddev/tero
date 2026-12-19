@@ -1,4 +1,4 @@
-//! AI on mock data: the pieces in the terminal ([`super::ai_inline`]),
+//! AI on mock data: the pieces in the terminal ([`super::ai_thread`]),
 //! then what is around them: menus, switches
 //! and Settings › AI. Nothing here talks to a model.
 use super::{demo, dialog};
@@ -8,9 +8,8 @@ use iced::{Length, alignment};
 use std::rc::Rc;
 use tero_ui::components::{
     Button, ChromeBar, ChromeTab, Destination, MenuEntry, MenuItem, Risk, Size, Strip, StripView,
-    TextField, ai_progress, chrome_icon, chrome_toggle, form_section, form_setting, menu,
-    pane_frame, risk_line, select, setting_row, settings_group, status, switch, terminal_preview,
-    typography,
+    TextField, chrome_icon, chrome_toggle, form_section, form_setting, menu, pane_frame, risk_line,
+    select, setting_row, settings_group, status, switch, terminal_preview, typography,
 };
 use tero_ui::style::container::Class as Box_;
 use tero_ui::style::text::Class as TextClass;
@@ -459,13 +458,12 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
             Some("Deletes files and folders without asking")
         )
         .unwrap_or_else(|| space().into()),
-        ai_progress::<Message>(STILL, true),
     ]
     .spacing(tokens::space::MD);
 
     column![
-        super::ai_inline::demos(theme),
-        demo("RISK, THE PROGRESS LINE", badges),
+        super::ai_thread::demos(theme),
+        demo("RISK", badges),
         demo("THE TERMINAL'S MENU AND THE HOST'S SWITCHES", menus),
         demo(
             "SETTINGS › AI: OFF",

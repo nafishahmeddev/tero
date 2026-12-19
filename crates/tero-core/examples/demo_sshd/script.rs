@@ -47,6 +47,17 @@ const SIZES: &str = "41G\t/var/lib/docker/containers\n\
 const PORTS: &str = "State   Recv-Q  Send-Q  Local Address:Port  Process\n\
 LISTEN  0       511     0.0.0.0:8080        users:((\"node\",pid=2231,fd=19))\n";
 
+/// The service behind nginx: stopped, since something holds its port.
+const API: &str = "\x1b[1;31m×\x1b[0m api.service - API server\n\
+\x20    Loaded: loaded (/etc/systemd/system/api.service; enabled)\n\
+\x20    Active: \x1b[1;31mfailed\x1b[0m (Result: exit-code) since 10:31:07; 2min ago\n\
+\x20  Main PID: 48120 (code=exited, status=1/FAILURE)\n";
+
+const API_LOG: &str = "\
+10:31:07 node[48120]: Error: listen EADDRINUSE: address already in use 0.0.0.0:8080\n\
+10:31:07 systemd[1]: api.service: Main process exited, code=exited\n\
+10:31:07 systemd[1]: api.service: Failed with result 'exit-code'.\n";
+
 const LISTING: &str = "\x1b[1;34mapp\x1b[0m  \x1b[1;34mbackups\x1b[0m  \x1b[1;34mlogs\x1b[0m  \
 \x1b[1;32mdeploy.sh\x1b[0m  docker-compose.yml  .env.example  README.md\n";
 
@@ -78,7 +89,14 @@ fn one(command: &str) -> (String, u32) {
         "uname" => ("Linux 6.8.0-45-generic x86_64\n".into(), 0),
         "df" => (DISK.into(), 0),
         "du" => (SIZES.into(), 0),
+        "ss" if has("8080") => (PORTS.lines().skip(1).map(|l| format!("{l}\n")).collect(), 0),
         "ss" => (PORTS.into(), 0),
+        // The site is down until its service is started by hand; the shell
+        // keeps no state, so only its health page knows of it.
+        "curl" if command.contains("/health") => ("HTTP/1.1 200 OK\n".into(), 0),
+        "curl" => ("HTTP/1.1 502 Bad Gateway\n".into(), 0),
+        "journalctl" => (API_LOG.into(), 0),
+        "kill" => (String::new(), 0),
         "tail" => (LOG.into(), 0),
         "free" => (
             "               total        used        free\n\
@@ -93,6 +111,8 @@ fn one(command: &str) -> (String, u32) {
             0,
         ),
         "systemctl" => match rest.last() {
+            _ if has("api") && has("status") => (API.into(), 3),
+            _ if has("api") => (String::new(), 0),
             Some(unit) if !unit.starts_with("nginx") && !unit.starts_with("--") => (
                 format!("Failed to restart {unit}.service: Unit {unit}.service not found.\n"),
                 5,

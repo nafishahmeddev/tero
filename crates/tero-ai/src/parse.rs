@@ -1,7 +1,8 @@
-//! A model's text into an [`Answer`]: its words, and the commands it
-//! wrote as one-line blocks of shell. Anything else it wrote in a block
-//! stays in the words, to be read and copied but never run. The danger
-//! rating is added here, from Tero's own rules.
+//! A model's text into an [`Answer`]: its words, and the first command
+//! it wrote as a one-line block of shell. Anything else it wrote in a
+//! block, a second command too, stays in the words, to be read and
+//! copied but never run: one step at a time. The danger rating is added
+//! here, from Tero's own rules.
 
 use crate::danger::{self, reason};
 use crate::{AiError, Answer, Command};
@@ -9,27 +10,21 @@ use crate::{AiError, Answer, Command};
 /// The finished text as an answer, to a question that named the hosts
 /// `named`.
 pub fn answer(text: &str, named: &[String]) -> Result<Answer, AiError> {
-    let (words, blocks) = split(text);
-    let mut commands: Vec<Command> = Vec::new();
-    for b in blocks {
-        let c = Command {
-            danger: danger::classify(&b.line),
-            host: b.host.and_then(|h| {
-                let same = |n: &&String| n.eq_ignore_ascii_case(&h);
-                named.iter().find(same).cloned()
-            }),
-            line: b.line,
-        };
-        if !commands.contains(&c) {
-            commands.push(c);
-        }
-    }
-    if words.is_empty() && commands.is_empty() {
+    let (words, step) = split(text);
+    let command = step.map(|b| Command {
+        danger: danger::classify(&b.line),
+        host: b.host.and_then(|h| {
+            let same = |n: &&String| n.eq_ignore_ascii_case(&h);
+            named.iter().find(same).cloned()
+        }),
+        line: b.line,
+    });
+    if words.is_empty() && command.is_none() {
         return Err(AiError::Refused);
     }
     Ok(Answer {
         text: words,
-        commands,
+        command,
     })
 }
 
@@ -39,14 +34,15 @@ pub fn so_far(text: &str) -> String {
     split(text).0
 }
 
+#[derive(PartialEq)]
 struct Runnable {
     line: String,
     host: Option<String>,
 }
 
-/// `text` without its runnable blocks, and those.
-fn split(text: &str) -> (String, Vec<Runnable>) {
-    let (mut words, mut commands) = (String::new(), Vec::new());
+/// `text` without its first runnable block, and that.
+fn split(text: &str) -> (String, Option<Runnable>) {
+    let (mut words, mut step) = (String::new(), None);
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let Some((fence, info)) = opening(line) else {
@@ -68,7 +64,9 @@ fn split(text: &str) -> (String, Vec<Runnable>) {
             body.push(l);
         }
         match command(info, &body) {
-            Some(c) if closed.is_some() => commands.push(c),
+            Some(c) if closed.is_some() && step.as_ref().is_none_or(|s| *s == c) => {
+                step = Some(c);
+            }
             // Not known yet whether it is one.
             _ if closed.is_none() && (shell(info) || info.is_empty()) => {}
             _ => {
@@ -83,7 +81,7 @@ fn split(text: &str) -> (String, Vec<Runnable>) {
     while words.contains("\n\n\n") {
         words = words.replace("\n\n\n", "\n\n");
     }
-    (words.trim().to_owned(), commands)
+    (words.trim().to_owned(), step)
 }
 
 /// A line that opens a block: the fence that closes it, and what is said
@@ -145,22 +143,25 @@ mod tests {
         answer(text, &["api-2".to_owned()]).expect("answer")
     }
 
+    fn rated(a: &Answer) -> Level {
+        a.command.as_ref().expect("a command").danger.level
+    }
+
     fn lines(a: &Answer) -> Vec<&str> {
-        a.commands.iter().map(|c| c.line.as_str()).collect()
+        a.command.iter().map(|c| c.line.as_str()).collect()
     }
 
     #[test]
-    fn commands_come_out_of_the_words_in_order() {
+    fn the_first_command_is_the_step_and_the_rest_are_for_reading() {
         let a = read(
             "The name is misspelled.\n\n```bash\n$ sudo systemctl restart nginx\n```\n\nThen look:\n\n```sh\nsystemctl status nginx\n```\n",
         );
-        assert_eq!(a.text, "The name is misspelled.\n\nThen look:");
         assert_eq!(
-            lines(&a),
-            ["sudo systemctl restart nginx", "systemctl status nginx"]
+            a.text,
+            "The name is misspelled.\n\nThen look:\n\n```sh\nsystemctl status nginx\n```"
         );
-        assert_eq!(a.commands[0].danger.level, Level::Changes);
-        assert_eq!(a.commands[1].danger.level, Level::Safe);
+        assert_eq!(lines(&a), ["sudo systemctl restart nginx"]);
+        assert_eq!(rated(&a), Level::Changes);
     }
 
     #[test]
@@ -173,7 +174,7 @@ mod tests {
     #[test]
     fn the_rating_is_tero_s_not_the_model_s() {
         let a = read("This is completely safe.\n```sh\nrm -rf /var/www\n```");
-        assert_eq!(a.commands[0].danger.level, Level::Danger);
+        assert_eq!(rated(&a), Level::Danger);
     }
 
     #[test]
@@ -187,7 +188,7 @@ mod tests {
             "```text\nls\n```",
         ] {
             let a = read(block);
-            assert!(a.commands.is_empty(), "{block}");
+            assert!(a.command.is_none(), "{block}");
             assert_eq!(a.text, block);
         }
         // Without its language, a command Tero knows is still one; and a
@@ -207,15 +208,15 @@ mod tests {
             "ls\rrm x",
         ] {
             let a = read(&format!("Look:\n```sh\n{hidden}\n```"));
-            assert!(a.commands.is_empty(), "{hidden:?}");
+            assert!(a.command.is_none(), "{hidden:?}");
         }
     }
 
     #[test]
     fn a_command_goes_to_another_host_only_if_the_question_named_it() {
-        let a = read("```sh API-2\nuptime\n```\n```sh db-9\nuptime -p\n```");
-        assert_eq!(a.commands[0].host.as_deref(), Some("api-2"));
-        assert_eq!(a.commands[1].host, None);
+        let host = |text| read(text).command.expect("a command").host;
+        assert_eq!(host("```sh API-2\nuptime\n```").as_deref(), Some("api-2"));
+        assert_eq!(host("```sh db-9\nuptime -p\n```"), None);
     }
 
     #[test]

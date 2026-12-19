@@ -238,6 +238,11 @@ impl App {
                 }
             }
             Action::Ask => return self.on_ai(super::AiMessage::Ask),
+            Action::AskAnew => {
+                if let Some(id) = self.active_id().filter(|_| on_sessions) {
+                    return self.on_ai(super::AiMessage::Anew(id));
+                }
+            }
             Action::Run => return self.on_ai(super::AiMessage::RunKey),
             Action::Copy => {
                 if let Some(text) = terminal

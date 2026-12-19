@@ -67,7 +67,10 @@ mod tabs;
 mod tag_input;
 mod terminal_preview;
 mod thread;
-pub use thread::{NextState, NextStep, Sees, Turn, turn, turn_words};
+pub use thread::{
+    ANEW_KEYS, AskLine, AskedLine, NextState, NextStep, Seen, Sees, Turn, answer_words, rail_color,
+    turn, turn_failed, turn_mark, turn_preview, turn_words, turn_working,
+};
 mod tile;
 mod titlebar;
 mod toast;
@@ -75,7 +78,7 @@ mod tooltip;
 mod transfer;
 pub mod typography;
 
-pub use ai::{attached, mark as ai_mark, progress as ai_progress, thinking};
+pub use ai::{attached, mark as ai_mark, thinking};
 pub use anchor::anchor;
 pub use answer::{Destination, Risk, risk_line, sent_text};
 pub use avatar::{AvatarSize, avatar};
@@ -100,15 +103,12 @@ pub use empty_state::empty_state;
 pub use file_list::{FileColumns, FileKind, FileRow, file_header};
 pub use ghost::{drag_ghost, with_ghost};
 pub use header_band::header_band;
-pub use inline::{
-    Attached, CommandState, InlineAnswer, InlineAsk, InlineBody, InlineCommand, ask_hint, fix_hint,
-    inline_band, inline_past, prompt_hint,
-};
+pub use inline::{ask_hint, fix_hint, go_on_hint, prompt_hint};
 pub use input::{TextField, search_field};
 pub use kbd::{kbd, keycaps};
 pub use layers::{Layers, layers};
 pub use list_row::ListRow;
-pub use markdown::{OnCopy, markdown, markdown_partial};
+pub use markdown::{OnCopy, first_words, markdown, markdown_partial};
 pub use menu::{MenuEntry, MenuItem, context_menu, menu};
 pub use menu_area::{MenuArea, menu_area};
 pub use modal::{Modal, ModalSize, dialog, modal};

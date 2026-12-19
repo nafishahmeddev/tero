@@ -1,4 +1,4 @@
-use crate::blocks::BlockId;
+use crate::blocks::{BlockId, Rail};
 use crate::colors::resolve;
 use crate::flow::Flow;
 use crate::input;
@@ -17,8 +17,8 @@ use iced::{
     Color, Element, Event, Length, Pixels, Point, Rectangle, Renderer, Size, Vector, keyboard,
     window,
 };
-use tero_ui::Theme;
 use tero_ui::theme::TerminalStyle as Look;
+use tero_ui::{Theme, tokens};
 
 /// What a cell's size depends on.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,6 +64,11 @@ pub struct TerminalView<'a, M> {
     /// What stands between its rows, by the block it fills.
     blocks: Vec<BlockId>,
     contents: Vec<Element<'a, M, Theme, Renderer>>,
+    /// The blocks that take no room: what fills one stands over the row
+    /// under it.
+    over: Vec<BlockId>,
+    rails: Vec<Rail>,
+    rail_color: Color,
     on_measure: Option<Box<dyn Fn(BlockId, f32) -> M + 'a>>,
 }
 
@@ -77,7 +82,7 @@ impl<'a, M> TerminalView<'a, M> {
             terminal,
             focused: true,
             look: Look::default(),
-            padding: 12.0,
+            padding: tokens::space::LG,
             on_input: Box::new(on_input),
             on_resize: Box::new(on_resize),
             on_scroll: None,
@@ -88,6 +93,9 @@ impl<'a, M> TerminalView<'a, M> {
             alt_is_meta: true,
             blocks: Vec::new(),
             contents: Vec::new(),
+            over: Vec::new(),
+            rails: Vec::new(),
+            rail_color: Color::TRANSPARENT,
             on_measure: None,
         }
     }
@@ -162,12 +170,36 @@ impl<'a, M> TerminalView<'a, M> {
         self
     }
 
+    /// Blocks that take no room between the rows: a mark beside the row
+    /// under it.
+    pub fn over(mut self, blocks: impl IntoIterator<Item = BlockId>) -> Self {
+        self.over = blocks.into_iter().collect();
+        self
+    }
+
+    /// Lines down the terminal's edge, beside its own rows. The blocks
+    /// between those draw their part themselves.
+    pub fn rails(mut self, rails: Vec<Rail>, color: Color) -> Self {
+        self.rails = rails;
+        self.rail_color = color;
+        self
+    }
+
+    /// How many rows block `id` takes when what fills it is `height` high.
+    fn rows_of(&self, id: BlockId, height: f32, cell: Size) -> f32 {
+        if self.over.contains(&id) {
+            0.0
+        } else {
+            height / cell.height
+        }
+    }
+
     /// Where everything goes, with each block as high as it was laid out.
     fn flow(&self, layout: Layout<'_>, cell: Size) -> (Vec<BlockId>, Flow) {
         self.terminal.flow_with(|id| {
             let i = self.blocks.iter().position(|b| *b == id)?;
             let node = layout.children().nth(i)?;
-            Some(node.bounds().height / cell.height)
+            Some(self.rows_of(id, node.bounds().height, cell))
         })
     }
 
@@ -285,7 +317,7 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
             .collect();
         let (ids, flow) = self.terminal.flow_with(|id| {
             let i = self.blocks.iter().position(|b| *b == id)?;
-            Some(nodes[i].size().height / cell.height)
+            Some(self.rows_of(id, nodes[i].size().height, cell))
         });
         let top = flow.top(self.terminal.scrolled());
         let nodes = self
@@ -389,7 +421,7 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 }
                 if let Some(on_measure) = &self.on_measure {
                     for (id, l) in self.blocks.iter().zip(layout.children()) {
-                        let rows = l.bounds().height / cell.height;
+                        let rows = self.rows_of(*id, l.bounds().height, cell);
                         if self.terminal.block_rows(*id).is_some_and(|r| r != rows) {
                             shell.publish(on_measure(*id, rows));
                         }
@@ -656,6 +688,41 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                     },
                     Color::TRANSPARENT,
                 ),
+            }
+        }
+
+        // The lines beside the rows, but where a mark draws its own part.
+        let marked: Vec<i32> = self
+            .over
+            .iter()
+            .filter(|id| self.blocks.contains(id))
+            .filter_map(|id| self.terminal.row_under(*id))
+            .collect();
+        for rail in &self.rails {
+            let Some((from, to)) = self.terminal.beside(rail) else {
+                continue;
+            };
+            let beside =
+                |(line, _): &&(i32, f32)| (from..=to).contains(line) && !marked.contains(line);
+            for (_, row) in rows.iter().filter(beside) {
+                // Whole pixels, as blocks stand on, so that its pieces meet.
+                let top = (origin.y + row * cell.height).round();
+                let end = (origin.y + (row + 1.0) * cell.height).round();
+                let part = Rectangle {
+                    x: bounds.x + (tokens::rail::WIDTH - tokens::rail::LINE) / 2.0,
+                    y: top,
+                    width: tokens::rail::LINE,
+                    height: end - top,
+                };
+                if let Some(bounds) = part.intersection(&clip) {
+                    renderer.fill_quad(
+                        Quad {
+                            bounds,
+                            ..Quad::default()
+                        },
+                        self.rail_color,
+                    );
+                }
             }
         }
 

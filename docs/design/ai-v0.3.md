@@ -25,42 +25,45 @@ exchange in order.
 
 1. **Ask where you type.** `#` on an empty prompt, or ⌘I (Ctrl+Shift+I)
    anywhere, turns the prompt line into a question. Return asks,
-   Shift+Return makes a new line, Esc gives the prompt back; `#` again
-   types a plain `#`. There is no Send button.
-2. **It sees what you see.** Chips show what goes with the question: the
-   host, the folder, the last command and how it ended, and the answer it
-   follows. Each chip except the host can be taken off.
+   Esc gives the prompt back; `#` again types a plain `#`. There is no
+   Send button.
+2. **It sees what you see.** The line under the question says what goes
+   with it ("5 commands, 4 answers") and how full the model's room is. A
+   press lists every entry; each but the host and the first question can
+   be taken out.
 3. **The answer is written properly:** headings, lists, tables, quotes and
    coloured code, drawn as it arrives.
-4. **Run means run.** Each command has Run (⌘Return, Ctrl+Return), Edit
-   and Copy. Run runs it at once. A command that can do harm asks first,
+4. **Run means run.** An answer gives one command, which waits on the
+   prompt line with Run (⌘Return, Ctrl+Return), Edit
+   and Copy. Run runs it at once, and it becomes the real line. A command that can do harm asks first,
    in its own place, naming the host. Edit puts it at the prompt instead.
-5. **It follows through.** The command then says how it ended, with a way
-   to its output. If it failed, Suggest a fix goes on from there.
+5. **It follows through.** When the command ends, its output is read by
+   itself and the next step follows, until the problem is solved
+   ([ai-thread.md](ai-thread.md), T11–T14).
 6. **Keep going.** The next `#` continues from the last answer and from
    what was run since.
 7. **It speaks up once, quietly.** A failed command gets one line under
    its output: Suggest a fix. The next command takes it away.
-8. **Explain in place.** The explanation opens under the selected lines,
-   and the output after them moves down.
+8. **Explain joins in.** Explaining or fixing selected lines is a turn of
+   the same conversation, at the prompt.
 
 ## Rules
 
 | # | Rule | Test |
 | --- | --- | --- |
-| R1 | Nothing runs without a press on that command (or Run all for its answer). | Every path that writes a Return starts at one message; nothing a model sends makes it. |
+| R1 | Nothing runs without a press on that command. | Every path that writes a Return starts at one message; nothing a model sends makes it. |
 | R2 | What Tero's rules rate "Can't be undone" asks first: "Run on api-prod-01? This deletes files for good." Run anyway or Cancel. ⌘Return never answers it. | Each danger rule leads to the question; the key does nothing there. |
 | R3 | A host can be set to ask before every run. It is on by default for hosts in a group named Production. | Same question for a safe command there. |
 | R4 | A command runs in the session its answer is in, even if another pane has the keyboard since. | Two panes; the right one gets the bytes. |
 | R5 | Run works only at an empty prompt. With text typed there, a program running or the session closed, Run is off and says why. | Each state. |
 | R6 | A command of several lines, or one with unseen characters, is never run: Edit and Copy only. | Parser corpus. |
-| R7 | Run all is offered only when every step is rated safe. It waits for each to end, and stops at the first that fails; the rest say Not run. Esc stops it after the step that is running. | Order, stop, Esc. |
-| R8 | Without exit codes (the shell doesn't report) there is no Run all, and a command says Ran, never Done. | A session without marks. |
+| R7 | Replaced by T11–T14 of [ai-thread.md](ai-thread.md): one step at a time, each read before the next. There is no Run all. | Loop tests. |
+| R8 | Without exit codes (the shell doesn't report) a command says Ran, never Done. | A session without marks. |
 | R9 | `#` asks only where Tero knows the prompt is empty. Elsewhere `#` is a plain `#`, and ⌘I asks. | Editor, heredoc, typed text. |
 | R10 | Answers are drawn between lines of the terminal. They never enter the shell's screen, its size doesn't change, and copying output leaves them out. | View tests. |
 | R11 | While a full-screen program runs, answers are hidden and ⌘I is off, with the reason. | Alternate screen. |
 | R12 | Replaced by T1–T7 of [ai-thread.md](ai-thread.md): a question carries all that happened in the session, masked, and cut only when the model has no room. | Thread and conversation tests. |
-| R13 | One answer is open at a time. Earlier ones close to one line and open again with a click. They last as long as the session and are not saved. | Open and close. |
+| R13 | Replaced by [ai-thread.md](ai-thread.md): answers stay open; a conversation folds to one line as a whole, and the last one on a host is kept for 7 days. | Fold and keep tests. |
 | R14 | A cloud model shows what it will be sent, in the same place, the first time in a session and whenever another kind of text goes with a question. Settings can turn that off. | Preview tests. |
 | R15 | When the model can't answer, the line says so before anything is typed, with the way out. | Each state. |
 | R16 | For another host, Run goes to that host's open session. If there is none, the button says Connect and run, and waits for its prompt. | Routing. |
@@ -103,17 +106,7 @@ In this order; the first that applies decides.
 3. **Suggestions as you type.** Not measured: the system's model wasn't
    ready on the test Mac. Left out until it is (R18).
 
-## Parts (`tero_ui::components::inline`)
+## Parts
 
-| Part | What it is |
-| --- | --- |
-| `terminal_lines`, `terminal_flow` | Lines of a terminal, and a terminal with blocks between its lines. |
-| `band` | What every inline piece sits on: edge to edge, `band`, a hairline above and below. Its mark starts at the terminal's own left edge. |
-| `InlineAsk` | The question line: prompt, mark, field, keys, then the chips. |
-| `InlineAnswer` | The question, what came back, and what to do next. |
-| `InlineCommand` | A suggested command and where it stands: ready, asking, running, done, failed, not run. |
-| `markdown`, `markdown_partial` | An answer's text, whole or arriving. Half-typed marks and tables wait, so nothing changes shape. |
-| `inline_past` | An earlier answer on one line. |
-| `fix_hint` | The line under a failed command. |
-| `ask_hint` | Shown once, at the first free prompt: how to ask. |
-| `prompt_hint` | The key that takes a suggestion at the prompt (drawn only, see R18). |
+In `tero_ui::components::thread` and `inline`, listed in
+[../design-system.md](../design-system.md), "AI layer".

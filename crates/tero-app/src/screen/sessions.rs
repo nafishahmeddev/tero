@@ -19,12 +19,12 @@ use tero_core::safe::Lookup;
 use tero_core::settings::Settings;
 use tero_term::TerminalView;
 use tero_ui::components::{
-    Button, ChallengeCard, ChromeTab, FindBar, Hop, HostKeyCard, ListRow, MenuEntry, MenuItem,
-    PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop, TileSize, button_row,
-    centered_scroll, challenge_card, chrome_toggle, chrome_unavailable, code_block, empty_state,
-    field_row, field_rows, form_card, host_key_card, pane_frame, pane_header, pane_switcher,
-    panel_disclosure, panel_section, panel_title, route, scroll, search_field, secret_card,
-    side_panel, status, steps, tile, tip, typography,
+    ANEW_KEYS, Button, ChallengeCard, ChromeTab, FindBar, Hop, HostKeyCard, ListRow, MenuEntry,
+    MenuItem, PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop, TileSize,
+    button_row, centered_scroll, challenge_card, chrome_toggle, chrome_unavailable, code_block,
+    empty_state, field_row, field_rows, form_card, host_key_card, pane_frame, pane_header,
+    pane_switcher, panel_disclosure, panel_section, panel_title, rail_color, route, scroll,
+    search_field, secret_card, side_panel, status, steps, tile, tip, typography,
 };
 use tero_ui::drag::{self, Zone, Zones};
 use tero_ui::style::{button::Class as Btn, container::Class as Box_, text::Class as TextClass};
@@ -452,7 +452,9 @@ fn pane_body<'a>(
             let escapes = s.ai.takes_escape() && !s.terminal.full_screen();
             // What stands between its lines is the terminal's own.
             let theme = cx.theme.in_terminal(&look.colors);
-            let between = super::ai::blocks(s, cx, &theme, look)
+            let ai = super::ai::shown(s, cx, &theme, look);
+            let between = ai
+                .blocks
                 .into_iter()
                 .map(|(b, e)| (b, tero_ui::wear(theme.clone(), e)));
             let view = TerminalView::new(
@@ -466,6 +468,8 @@ fn pane_body<'a>(
             .blocks(between, move |b, rows| {
                 Message::Session(id, session::Message::Measured(b, rows))
             })
+            .over(ai.marks)
+            .rails(ai.rails, rail_color(&theme))
             .takes(move |key, mods, text| super::ai::key(s, used, key, mods, text).map(Message::Ai))
             .style(look)
             .leaves(move |key, mods| {
@@ -1270,8 +1274,21 @@ pub fn menu<'a>(target: MenuFor, tabs: &'a Tabs, cx: Context<'a>) -> Option<Elem
                     .into(),
             );
             let used = cx.ai_use(s);
-            if used != Use::Off && selected {
+            let goes_on = s.ai.goes_on();
+            if used != Use::Off && (selected || goes_on) {
                 entries.push(MenuEntry::Separator);
+            }
+            if goes_on {
+                entries.push(
+                    MenuItem::new(Icon::Sparkle, "New conversation")
+                        .shortcut(ANEW_KEYS)
+                        .on_press_maybe(
+                            (used == Use::Allowed && s.is_live()).then(|| act(Action::AskAnew)),
+                        )
+                        .into(),
+                );
+            }
+            if used != Use::Off && selected {
                 for (label, kind) in [
                     ("Explain", tero_ai::TaskKind::Explain),
                     ("Suggest a fix", tero_ai::TaskKind::Fix),

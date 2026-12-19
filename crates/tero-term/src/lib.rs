@@ -19,8 +19,8 @@ mod model;
 mod prompt;
 mod view;
 
-pub use blocks::BlockId;
+pub use blocks::{BlockId, Rail};
 pub use marks::{Prompt, Ran};
 pub use model::{Cursor, Options, Output, Select, SelectKind, Terminal};
-pub use prompt::prompt_line;
+pub use prompt::PromptLine;
 pub use view::TerminalView;

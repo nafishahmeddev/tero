@@ -264,6 +264,7 @@ impl Session {
     fn on_find(&mut self, f: Find) {
         match f {
             Find::Open => {
+                self.ai.unfold(&mut self.terminal);
                 self.find.get_or_insert_with(Finding::default).typing = true;
             }
             Find::Typing(typing) => {
@@ -293,6 +294,13 @@ impl Session {
                 self.terminal.scroll_to_bottom();
             }
         }
+    }
+
+    /// Put what AI shows where it belongs, after anything that may have
+    /// changed the prompt or the answers.
+    pub fn settle_ai(&mut self) {
+        let live = self.is_live();
+        self.ai.settle(self.id, live, &mut self.terminal);
     }
 
     pub fn apply(&mut self, msg: Message) -> Task<Message> {

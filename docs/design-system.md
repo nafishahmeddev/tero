@@ -374,32 +374,34 @@ Reasons and patterns: research/ai-ui-patterns.md.
 about. Nothing docks, floats or opens beside it, and the shell's size
 never changes. Plan and rules: design/ai-v0.3.md.
 
-**Parts** (`components::inline`, `components::markdown`, `components::ai`):
+**Parts** (`components::thread`, `components::inline`, `components::markdown`):
 
 | Part | What it is |
 | --- | --- |
-| `inline_band` | What each piece sits on: edge to edge, the `band` colour, a hairline above and below. No card, no radius: it is part of the page. |
-| `ai_mark` | The sparkle at icon size SM, in the accent, at the terminal's own left edge. Used only here, with the AI items of the terminal's menu and the title bar's Ask button. |
-| `InlineAsk` | The prompt line taking a question: the shell's prompt, the mark where `$` was, the words in the terminal's font, then what goes along as chips. |
-| `InlineAnswer` | The question, the answer, its commands, what to ask next. One column of `prose::MEASURE`: words, tables and commands end together. |
-| `InlineCommand` | A command in a well: its line, Copy, Edit, Run; the risk under it; then how it ended, in the place Run was. |
+| The line (`rail`, `turn`, `turn_mark`) | 2 px at the terminal's left edge, the accent at low strength, joining every turn of one conversation, the real commands and their output included. Its marks stand in a 12 px column, which leaves 4 px to the text: a dot where it begins, the sparkle for an answer, a check or a cross for a command that ended. |
+| `AskedLine` | A question that was asked: the prompt line itself, in the terminal's font, the sparkle where `$` was. A press folds the conversation to this line, with what came of it. |
+| `answer_words` | An answer on the terminal's own background, no card and no band, starting where the terminal's text starts; one column of `prose::MEASURE`. Who wrote it and Copy show under the pointer. |
+| `NextStep` | The command it suggests, on the prompt line, on the `band` colour: Copy, Edit, Not now, Run. Under it the risk and why. One that asks first asks in the same place. Off the prompt it stands quietly under its answer. |
+| `AskLine`, `Sees`, `Seen` | The prompt line taking a question, with what the model can see, a meter of its room, and the list of it. |
+| `turn_working`, `turn_preview`, `turn_failed` | What stands in an answer's place while the model works, before a cloud request goes, and when none came. |
 | `markdown` | Headings, lists, tables, quotes, coloured code. Its text is selected like the terminal's. |
-| `inline_past`, `fix_hint`, `ask_hint` | One quiet line each: an earlier answer, a failed command, how to ask. |
-| `ai_progress`, `thinking` | While the model works: a 2 px accent line along the top edge, and a band of light over the words. |
+| `fix_hint`, `ask_hint`, `go_on_hint` | One quiet line each: a failed command, how to ask, and the last conversation on this host. |
+
+All of them are drawn in the terminal's own scheme (`Theme::in_terminal`),
+whatever the app's look is.
 
 **Rules**
 
 - **No glow, gradient, bubble or AI-only colour.** Accent only, on the
-  mark, the progress line, the caret and the shimmer.
+  marks, the line, the caret and the shimmer.
 - **No Send button.** Return asks; keys are shown as keys, and can be
   pressed. Only Run is a filled button, and only one at a time: the one
   ⌘Return runs.
-- **The first line is as tall in every state,** so an answer lands without
-  moving what is under it.
+- **One band at a time:** only what waits for you at the prompt (a
+  question or a step) stands on the `band` colour.
 - **State is a word, never a colour alone:** Done, Exit 1, Not run.
-- **Motion only while the model works,** and only the progress line, the
-  shimmer and the fade-in. Values in `tokens::ai` (line 1.4 s a pass,
-  shimmer 1.6 s, fade-in 0.18 s, 30 fps).
+- **Motion only while the model works,** and only the shimmer and the
+  fade-in. Values in `tokens::ai` (shimmer 1.6 s, fade-in 0.18 s, 30 fps).
 - **Motion is drawn from the app's clock `t`** through pure functions
   (`theme::ai::motion`, tested). The app asks for frames only while a
   model works and is on screen, so it costs nothing at idle. Under

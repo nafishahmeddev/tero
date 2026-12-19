@@ -9,8 +9,8 @@
 //! show. `TERO_SHOT_FROM=<step>` starts the script there: 72 connects to a
 //! demo host of its own, for the find bar and the AI screens.
 use crate::app::{
-    AiMessage, App, MenuFor, Message, OnQuestion, SafeForm, SafeMessage, Screen, Shortcut, SplitTo,
-    WorkspaceMessage,
+    AiMessage, App, MenuFor, Message, OnAnswer, OnQuestion, SafeForm, SafeMessage, Screen,
+    Shortcut, SplitTo, WorkspaceMessage,
 };
 use crate::look::LookEdit;
 use crate::screen::files::{self, Location, Side};
@@ -687,13 +687,67 @@ fn script(
         76 => (ai(app, AiMessage::FixFailed), 500, Some("ai-fix-working")),
         77 => (vec![], 5000, Some("ai-fix")),
         78 => (vec![Message::Ai(AiMessage::RunKey)], 400, Some("ai-fix-asks")),
-        79 => (sure(app, 0), 1500, Some("ai-fix-ran")),
-        80 => (asks(app, "What is filling the disk?"), 400, Some("ai-ask")),
-        81 => (question(app, OnQuestion::Ask), 350, Some("ai-asking")),
-        82 => (vec![], 6000, Some("ai-answer")),
-        83 => (run(app, 0), 1500, None),
-        84 => (run(app, 2), 400, Some("ai-confirm")),
-        85 => match app.active_id() {
+        79 => (sure(app), 4000, Some("ai-fix-ran")),
+        // From here the host doesn't ask before each command.
+        80 => (
+            [
+                vec![Message::Navigate(Screen::Hosts)],
+                target
+                    .map(|h| {
+                        vec![
+                            Message::Hosts(hosts::Message::Edit(h)),
+                            Message::Editor(editor::Message::AsksBeforeRun(false)),
+                            Message::Editor(editor::Message::Close),
+                        ]
+                    })
+                    .unwrap_or_default(),
+                vec![Message::Navigate(Screen::Sessions)],
+                ai(app, AiMessage::Anew),
+                question(app, OnQuestion::Back),
+                typed(app, "clear\r"),
+                typed(app, "curl -sI localhost | head -1\r"),
+            ]
+            .concat(),
+            900,
+            None,
+        ),
+        // One problem from the question to the fix: every step is run,
+        // read, and followed by the next.
+        81 => (asks(app, "why is the site answering 502?"), 400, Some("ai-ask")),
+        82 => (question(app, OnQuestion::Ask), 350, Some("ai-asking")),
+        83 => (vec![], 3000, Some("ai-next")),
+        84 => (vec![Message::Ai(AiMessage::RunKey)], 600, Some("ai-reading")),
+        85 => (vec![], 4000, None),
+        86 => (vec![Message::Ai(AiMessage::RunKey)], 4500, None),
+        87 => (vec![Message::Ai(AiMessage::RunKey)], 4500, Some("ai-found")),
+        88 => (vec![Message::Ai(AiMessage::RunKey)], 4500, None),
+        89 => (vec![Message::Ai(AiMessage::RunKey)], 4500, Some("ai-solved")),
+        90 => (
+            asks(app, "how do I keep that from happening again?"),
+            400,
+            Some("ai-goes-on"),
+        ),
+        91 => (question(app, OnQuestion::List), 400, Some("ai-sees")),
+        92 => (
+            [question(app, OnQuestion::Back), fold(app), typed(app, "uptime\r")].concat(),
+            600,
+            Some("ai-folded"),
+        ),
+        93 => (
+            [
+                ai(app, AiMessage::Anew),
+                asks(app, "What is filling the disk?"),
+                question(app, OnQuestion::Ask),
+            ]
+            .concat(),
+            7000,
+            Some("ai-answer"),
+        ),
+        94 => (vec![Message::Ai(AiMessage::RunKey)], 400, Some("ai-confirm")),
+        95 => (vec![Message::Shortcut(Shortcut::Dismiss)], 300, None),
+        96 => (typed(app, "ls dep"), 300, Some("ai-aside")),
+        97 => (typed(app, "\x7f\x7f\x7f\x7f\x7f\x7f"), 300, None),
+        98 => match app.active_id() {
             Some(id) => (
                 vec![
                     Message::Shortcut(Shortcut::Dismiss),
@@ -705,7 +759,7 @@ fn script(
             ),
             None => (vec![], 0, None),
         },
-        86 => (
+        99 => (
             vec![
                 Message::CloseMenu,
                 Message::Settings(settings::Message::Open),
@@ -715,12 +769,12 @@ fn script(
             1500,
             Some("settings-ai"),
         ),
-        87 => (
+        100 => (
             vec![Message::Settings(settings::Message::Assist(false))],
             300,
             Some("settings-ai-off"),
         ),
-        88 => (
+        101 => (
             [
                 vec![
                     Message::Settings(settings::Message::Assist(true)),
@@ -740,7 +794,7 @@ fn script(
             400,
             Some("editor-ai-end"),
         ),
-        89 => (
+        102 => (
             [
                 vec![
                     Message::Editor(editor::Message::Close),
@@ -757,7 +811,7 @@ fn script(
             Some("ai-never"),
         ),
         // Another provider: its setup, then what it would be sent.
-        90 => (
+        103 => (
             vec![
                 Message::Settings(settings::Message::Open),
                 Message::Settings(settings::Message::Section(settings::Section::Ai)),
@@ -767,7 +821,7 @@ fn script(
             400,
             Some("settings-ai-address"),
         ),
-        91 => (
+        104 => (
             vec![
                 Message::Settings(settings::Message::Address("http://localhost:11434/v1".into())),
                 Message::Settings(settings::Message::ModelName("llama3.2".into())),
@@ -776,7 +830,7 @@ fn script(
             1500,
             Some("settings-ai-local"),
         ),
-        92 => (
+        105 => (
             vec![
                 Message::Settings(settings::Message::Provider(ProviderKind::Anthropic)),
                 key_found(false),
@@ -785,13 +839,13 @@ fn script(
             400,
             Some("settings-ai-key"),
         ),
-        93 => (
+        106 => (
             vec![key_found(true), Message::Settings(settings::Message::Ai(settings::AiAction::Test))],
             1500,
             Some("settings-ai-cloud"),
         ),
-        94 => (vec![], 100, Some("settings-ai-cloud-end")),
-        95 => (
+        107 => (vec![], 100, Some("settings-ai-cloud-end")),
+        108 => (
             [
                 vec![
                     Message::Settings(settings::Message::Close),
@@ -802,7 +856,6 @@ fn script(
                         vec![
                             Message::Hosts(hosts::Message::Edit(h)),
                             Message::Editor(editor::Message::NeverSend(false)),
-                            Message::Editor(editor::Message::AsksBeforeRun(false)),
                             Message::Editor(editor::Message::Close),
                         ]
                     })
@@ -813,22 +866,20 @@ fn script(
             400,
             None,
         ),
-        96 => (typed(app, "./migrate.sh"), 300, None),
-        97 => (typed(app, "\r"), 900, None),
-        98 => (ai(app, AiMessage::FixFailed), 400, Some("ai-preview")),
-        99 => (
+        109 => (typed(app, "./migrate.sh"), 300, None),
+        110 => (typed(app, "\r"), 900, None),
+        111 => (ai(app, AiMessage::FixFailed), 400, Some("ai-preview")),
+        112 => (
             [
                 vec![Message::Shortcut(Shortcut::Dismiss)],
                 vec![Message::Settings(settings::Message::Provider(ProviderKind::OnDevice))],
-                asks(app, "Is the web server up?"),
-                question(app, OnQuestion::Ask),
+                typed(app, "tail -n 5 logs/api.log\r"),
             ]
             .concat(),
-            5000,
-            Some("ai-steps"),
+            900,
+            None,
         ),
-        100 => (all(app), 1500, Some("ai-steps-ran")),
-        101 => match app.active_id() {
+        113 => match app.active_id() {
             Some(id) => (
                 vec![
                     Message::Session(id, session::Message::SelectAll),
@@ -839,6 +890,20 @@ fn script(
             ),
             None => (vec![], 0, None),
         },
+        // The host again: its last conversation can go on.
+        114 => match target {
+            Some(h) => (
+                vec![Message::Hosts(hosts::Message::Connect(h))],
+                3000,
+                Some("ai-last-time"),
+            ),
+            None => (vec![], 0, None),
+        },
+        115 => (
+            [ai(app, AiMessage::GoOn), question(app, OnQuestion::List)].concat(),
+            400,
+            Some("ai-continues"),
+        ),
         _ => return None,
     })
 }
@@ -885,33 +950,22 @@ fn asks(app: &App, words: &str) -> Vec<Message> {
     .concat()
 }
 
-/// Run pressed on a command of the open answer.
-fn run(app: &App, step: usize) -> Vec<Message> {
-    open_answer(app)
-        .map(|(id, block)| Message::Ai(AiMessage::Run(id, block, step)))
-        .into_iter()
-        .collect()
-}
-
 /// Run pressed again, where it asks first.
-fn sure(app: &App, step: usize) -> Vec<Message> {
-    open_answer(app)
-        .map(|(id, block)| Message::Ai(AiMessage::RunAnyway(id, block, step)))
+fn sure(app: &App) -> Vec<Message> {
+    app.active_session()
+        .and_then(|s| Some((s.id, s.ai.newest()?.block)))
+        .map(|(id, block)| Message::Ai(AiMessage::RunAnyway(id, block)))
         .into_iter()
         .collect()
 }
 
-/// Run all pressed in the open answer.
-fn all(app: &App) -> Vec<Message> {
-    open_answer(app)
-        .map(|(id, block)| Message::Ai(AiMessage::RunAll(id, block)))
+/// A press on the line the conversation began with.
+fn fold(app: &App) -> Vec<Message> {
+    app.active_session()
+        .and_then(|s| Some((s.id, s.ai.begins()?)))
+        .map(|(id, block)| Message::Ai(AiMessage::Answer(id, block, OnAnswer::Fold)))
         .into_iter()
         .collect()
-}
-
-fn open_answer(app: &App) -> Option<(session::SessionId, tero_term::BlockId)> {
-    let s = app.active_session()?;
-    Some((s.id, s.ai.open?))
 }
 
 /// The model of a screenshot run: written answers, at a model's pace.
@@ -923,13 +977,27 @@ pub fn demo_model() -> Arc<dyn Provider> {
 }
 
 fn demo_answer(p: &Prompt) -> String {
-    let asked = |words: &str| p.user.contains(words);
-    if asked("What is filling the disk?") {
-        "**Docker** holds most of it: the logs in `/var/lib/docker/containers` grew to 41 GB.\n\n| Folder | Size |\n| --- | --- |\n| /var/lib/docker/containers | 41 GB |\n| /var/lib/docker/overlay2 | 18 GB |\n| /var/log/journal | 3.9 GB |\n\nLook first, then clear what isn't used:\n\n```sh\ndf -h /\n```\n\n```sh\nsudo journalctl --vacuum-size=500M\n```\n\n```sh\ndocker system prune -a --volumes\n```"
-    } else if asked("Is the web server up?") {
-        "These look at nginx without changing anything:\n\n1. whether it runs\n2. whether its configuration is valid\n3. what listens on the web ports\n\n```sh\nsystemctl status nginx\n```\n\n```sh\nnginx -t\n```\n\n```sh\nss -ltnp\n```"
-    } else if asked("Explain") {
-        "This is the last hour on **api-prod-01**:\n\n- `ngnix` was a typing mistake for `nginx`; the service itself was never down\n- `migrate.sh` stopped because PostgreSQL at `10.0.4.12` refused the connection, so **no migration ran**"
+    let has = |words: &str| p.user.contains(words);
+    // The newest thing that happened decides, so the last is looked for
+    // first.
+    if has("What is filling the disk?") {
+        "**Docker** holds most of it: the logs in `/var/lib/docker/containers` grew to 41 GB.\n\n| Folder | Size | What it is |\n| --- | ---: | --- |\n| `/var/lib/docker/containers` | 41 GB | Logs of `billing-svc`, which keeps restarting |\n| `/var/lib/docker/overlay2` | 18 GB | Images, 11 GB of them unused |\n| `/var/log/journal` | 3.9 GB | System log |\n\nThis clears what no container uses:\n\n```sh\ndocker system prune -a --volumes\n```"
+    } else if has("Explain") {
+        "The API called `billing-svc`, got no answer within **30 seconds**, and gave up after three tries. The API itself is running: the requests around it succeed."
+    } else if has("/health") {
+        "Solved. The site answers **200** again.\n\nThe old copy was started by hand, outside `systemd`, so a restart never stopped it."
+    } else if has("sudo kill 2231") {
+        "The port is free and the service started. Does the site answer now?\n\n```sh\ncurl -sI localhost/health | head -1\n```"
+    } else if has("pid=2231") {
+        "Port **8080** is taken by process **2231**: an older copy of the same app that never stopped. Stop it, and `api` can start.\n\n```sh\nsudo kill 2231 && sudo systemctl start api\n```"
+    } else if has("EADDRINUSE") {
+        "Something else already listens on port **8080**. This shows what.\n\n```sh\nss -ltnp | grep 8080\n```"
+    } else if has("status=1/FAILURE") {
+        "It isn't. It stopped with code 1 as soon as it started, and its log will say why.\n\n```sh\njournalctl -u api -n 3 --no-pager\n```"
+    } else if has("answering 502?") {
+        "nginx answers 502 when the app behind it doesn't. So first: is `api` running?\n\n```sh\nsystemctl status api --no-pager\n```"
+    } else if has("sudo systemctl restart nginx") {
+        "It restarted without an error, so `nginx` is running with its current configuration."
     } else {
         "The service is called `nginx`. `ngnix` swaps two letters, so systemd found no unit by that name.\n\n```sh\nsudo systemctl restart nginx\n```"
     }

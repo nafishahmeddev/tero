@@ -236,6 +236,8 @@ pub enum Action {
     Find,
     /// Ask AI for a command, in the session in front.
     Ask,
+    /// Start a conversation with AI that knows nothing of the last.
+    AskAnew,
     /// Run the command an answer offers, or look for a fix.
     Run,
     Copy,
@@ -456,6 +458,13 @@ pub const BINDINGS: &[Binding] = &[
         scope: Scope::App,
         mac: &[ch('i', M::CMD)],
         other: &[ch('i', M::CTRL_SHIFT)],
+    },
+    Binding {
+        action: Action::AskAnew,
+        name: "New conversation with AI",
+        scope: Scope::App,
+        mac: &[ch('i', M::CMD_SHIFT)],
+        other: &[ch('i', M::CTRL_SHIFT_ALT)],
     },
     Binding {
         action: Action::Run,

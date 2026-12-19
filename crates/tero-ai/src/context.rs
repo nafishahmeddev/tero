@@ -56,7 +56,7 @@ pub enum Blocked {
 }
 
 /// Text cleaned and masked for one host, ready for a prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prepared {
     text: String,
     masked: usize,

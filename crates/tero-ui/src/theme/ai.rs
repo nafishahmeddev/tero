@@ -1,7 +1,7 @@
 //! The AI layer's motion. AI surfaces use the accent and the surfaces
-//! every other screen uses; what sets them apart is the sparkle mark, a
-//! thin progress line while the model works, a shimmer over "Thinking",
-//! and text that fades in as it streams (docs/design-system.md, "AI
+//! every other screen uses; what sets them apart is the sparkle mark,
+//! the line that joins a conversation, a shimmer over "Thinking" while
+//! the model works, and text that fades in as it streams (docs/design-system.md, "AI
 //! layer").
 use iced::Color;
 
@@ -25,18 +25,6 @@ pub mod motion {
     /// How far round a looping effect is, 0 to 1.
     pub fn phase(t: f32, cycle: f32) -> f32 {
         (t / cycle).rem_euclid(1.0)
-    }
-
-    /// The progress line's lit segment as (start, end), shares of the
-    /// track's width: it eases in from the left edge and out at the right
-    /// once per cycle, cut where it runs past either edge.
-    pub fn progress(t: f32) -> (f32, f32) {
-        let p = phase(t, ai::PROGRESS_CYCLE);
-        // Ease in and out, so the segment speeds up mid-track.
-        let eased = p * p * (3.0 - 2.0 * p);
-        let head = eased * (1.0 + ai::PROGRESS_SPAN);
-        let tail = head - ai::PROGRESS_SPAN;
-        (tail.clamp(0.0, 1.0), head.clamp(0.0, 1.0))
     }
 
     /// How lit letter `i` of `n` is as the shimmer passes: a soft band of
@@ -63,26 +51,6 @@ pub mod motion {
 mod tests {
     use super::motion::*;
     use crate::tokens::ai;
-
-    #[test]
-    fn the_progress_line_crosses_the_track_each_cycle() {
-        for k in 0..200 {
-            let t = k as f32 * 0.013;
-            let (a, b) = progress(t);
-            assert!((0.0..=1.0).contains(&a) && (0.0..=1.0).contains(&b));
-            assert!(a <= b);
-            assert!(b - a <= ai::PROGRESS_SPAN + 1e-4);
-            let (a2, b2) = progress(t + ai::PROGRESS_CYCLE);
-            assert!((a - a2).abs() < 1e-3 && (b - b2).abs() < 1e-3);
-        }
-        // It starts off at the left edge and ends past the right one.
-        assert_eq!(progress(0.0), (0.0, 0.0));
-        let (end, _) = progress(ai::PROGRESS_CYCLE - 1e-4);
-        assert!(end > 0.99);
-        // Mid-cycle a whole segment is on the track.
-        let (a, b) = progress(ai::PROGRESS_CYCLE / 2.0);
-        assert!((b - a - ai::PROGRESS_SPAN).abs() < 1e-3);
-    }
 
     #[test]
     fn the_shimmer_crosses_every_letter_once() {

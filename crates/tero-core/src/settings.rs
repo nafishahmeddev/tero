@@ -75,6 +75,8 @@ pub struct AiSettings {
     pub preview_cloud: bool,
     /// Start shells so that they say how each command ends.
     pub shell_reports: bool,
+    /// Keep the last conversation on each host, sealed in its safe.
+    pub remember: bool,
     /// How to ask was shown at a prompt, once.
     pub introduced: bool,
 }
@@ -101,6 +103,7 @@ impl Default for AiSettings {
             cloud: AiServer::default(),
             preview_cloud: true,
             shell_reports: true,
+            remember: true,
             introduced: false,
         }
     }

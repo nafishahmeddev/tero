@@ -6,10 +6,11 @@ mod doc;
 mod highlight;
 mod pick;
 
-pub use doc::{Align, Block, Run, parse, parse_partial};
+pub use doc::{Align, Block, Run, first_words, parse, parse_partial};
 
 use super::{Button, Size, tip, typography};
 use crate::style::{button::Class as Btn, container::Class};
+use crate::theme::TerminalStyle;
 use crate::theme::ai::motion;
 use crate::{Element, Icon, Theme, fonts, tokens};
 use highlight::Tint;
@@ -237,18 +238,14 @@ fn tint(theme: &Theme, t: Tint) -> Color {
 }
 
 /// One line of shell, coloured as in an answer's code.
-pub fn shell_line<'a, M: 'a>(theme: &Theme, line: &str) -> Element<'a, M> {
+pub fn typed_line<'a, M: 'a>(theme: &Theme, look: &TerminalStyle, line: &str) -> Element<'a, M> {
     let spans: Vec<Span<'a, (), Font>> = highlight::line("sh", line)
         .into_iter()
-        .map(|(piece, t)| {
-            span(piece.to_owned())
-                .font(fonts::MONO)
-                .color(tint(theme, t))
-        })
+        .map(|(piece, t)| span(piece.to_owned()).font(look.font).color(tint(theme, t)))
         .collect();
     rich_text(spans)
-        .size(tokens::text::MONO)
-        .line_height(tokens::text::PROSE_LINE)
+        .size(look.size)
+        .line_height(look.line_height)
         .wrapping(Wrapping::WordOrGlyph)
         .into()
 }

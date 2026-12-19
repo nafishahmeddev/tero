@@ -42,7 +42,9 @@ pub(crate) struct Blocks {
     /// In the order they were made.
     list: Vec<Block>,
     next_tag: u64,
-    /// The shell's prompt is not drawn: a question is asked in its place.
+    /// Closed from under one block down to another.
+    folds: Vec<(BlockId, BlockId)>,
+    /// The shell's prompt is not drawn: something stands in its place.
     veiled: bool,
     /// How far the view is scrolled up beyond what the emulator's own
     /// scrolling says: rows that blocks pushed off the top.
@@ -53,6 +55,14 @@ impl Blocks {
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
+}
+
+/// A line down the terminal's edge, beside the rows between two blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rail {
+    pub from: BlockId,
+    /// Down to this block; `None`: to the last row there is.
+    pub to: Option<BlockId>,
 }
 
 /// Where the view was, to keep it there while rows change under it.
@@ -105,8 +115,8 @@ impl Terminal {
         self.place(id, prompt - 1);
     }
 
-    /// Put a block where the prompt's last row is, for a question asked
-    /// in its place ([`Terminal::veil_prompt`]).
+    /// Put a block where the prompt's last row is: just above it, or with
+    /// that row not drawn in its place ([`Terminal::veil_prompt`]).
     pub fn place_on_prompt(&mut self, id: BlockId) {
         let line = self.line_start();
         self.place(id, line - 1);
@@ -130,27 +140,64 @@ impl Terminal {
         true
     }
 
-    /// Put a block under the selected text; `false`: nothing is selected.
-    pub fn place_under_selection(&mut self, id: BlockId) -> bool {
-        let range = self
-            .term
-            .selection
-            .as_ref()
-            .and_then(|s| s.to_range(&self.term));
-        let Some(range) = range else {
+    /// Whether block `id` stands right above the prompt's last row, where
+    /// [`Terminal::place_on_prompt`] puts it.
+    pub fn stands_on_prompt(&self, id: BlockId) -> bool {
+        self.row_under(id) == Some(self.line_start())
+    }
+
+    /// Whether older rows are in view than the newest.
+    pub fn is_scrolled(&self) -> bool {
+        self.scrolled() > 0.0
+    }
+
+    /// Scroll to the nearest of blocks `ids` above the view's top
+    /// (`older`) or under it; with none under it, to the newest row.
+    pub fn reveal_next(&mut self, ids: &[BlockId], older: bool) {
+        /// A block this near the top is the one being read.
+        const AT_TOP: f32 = 0.5;
+        let (all, flow) = self.flow_with(|_| None);
+        let top = flow.top(self.scrolled());
+        let rows = all.iter().enumerate().filter(|(_, b)| ids.contains(b));
+        let rows = rows.map(|(i, _)| flow.block(i));
+        let to = if older {
+            rows.filter(|r| *r < top - AT_TOP).max_by(f32::total_cmp)
+        } else {
+            rows.filter(|r| *r > top + AT_TOP).min_by(f32::total_cmp)
+        };
+        match to {
+            Some(row) => self.scroll_up_to(flow.up(row)),
+            None if !older => self.scroll_to_bottom(),
+            None => {}
+        }
+    }
+
+    /// Put a block right under block `other`; `false`: that one is gone.
+    pub fn place_under(&mut self, id: BlockId, other: BlockId) -> bool {
+        self.remove_block(id);
+        let Some(i) = self.blocks.list.iter().position(|b| b.id == other) else {
             return false;
         };
-        let mut line = range.end.line.0;
-        // A selection made to the end of a line ends at the next one's start.
-        if range.end.column.0 == 0 && line > range.start.line.0 {
-            line -= 1;
-        }
-        // Never under the prompt: that stays last.
-        if self.prompt() != Prompt::Busy {
-            line = line.min(self.prompt_start() - 1);
-        }
-        self.place(id, line);
+        let Block { tag, above, .. } = self.blocks.list[i];
+        let block = Block {
+            id,
+            tag,
+            above,
+            rows: 0.0,
+        };
+        self.blocks.list.insert(i + 1, block);
         true
+    }
+
+    /// Close everything from under block `from` down to `to`, rows and
+    /// blocks, or open it again. What is being read stays in place.
+    pub fn fold(&mut self, from: BlockId, to: BlockId, closed: bool) {
+        let held = self.hold();
+        self.blocks.folds.retain(|f| f.0 != from);
+        if closed {
+            self.blocks.folds.push((from, to));
+        }
+        self.keep(held);
     }
 
     fn place(&mut self, id: BlockId, line: i32) {
@@ -202,6 +249,9 @@ impl Terminal {
         self.blocks
             .tags
             .retain(|t| list.iter().any(|b| b.tag == t.id));
+        self.blocks
+            .folds
+            .retain(|(a, b)| [a, b].iter().all(|id| list.iter().any(|x| x.id == **id)));
         if self.blocks.list.is_empty() {
             self.blocks.extra = 0.0;
             self.blocks.veiled = false;
@@ -223,6 +273,33 @@ impl Terminal {
             b.rows = rows;
         }
         self.keep(held);
+    }
+
+    /// The rows `rail` runs beside: from under its first block to its
+    /// last one, or to the last row there is.
+    pub(crate) fn beside(&self, rail: &Rail) -> Option<(i32, i32)> {
+        if self.full_screen() {
+            return None;
+        }
+        let (ids, flow) = self.flow_with(|_| None);
+        let after = |id: BlockId| {
+            let i = ids.iter().position(|b| *b == id)?;
+            Some(flow.slots()[i].after)
+        };
+        // Its start may have scrolled away for good.
+        let from = after(rail.from).map_or(self.first_line(), |l| l + 1);
+        let to = match rail.to {
+            Some(id) => after(id)?,
+            None => self.last_drawn(),
+        };
+        Some((from, to))
+    }
+
+    /// The row right under block `id`.
+    pub(crate) fn row_under(&self, id: BlockId) -> Option<i32> {
+        let (ids, flow) = self.flow_with(|_| None);
+        let i = ids.iter().position(|b| *b == id)?;
+        Some(flow.slots()[i].after + 1)
     }
 
     /// Leave the last row of the shell's prompt undrawn, or draw it again.
@@ -272,13 +349,27 @@ impl Terminal {
                 .collect()
         };
         placed.sort_by_key(|(_, s)| s.after);
+        let at = |id: BlockId| placed.iter().position(|(b, _)| *b == id);
+        let folds = self.blocks.folds.iter();
+        let folds: Vec<(usize, usize)> = folds
+            .filter_map(|(a, b)| Some((at(*a)?, at(*b)?)))
+            .filter(|(a, b)| a < b)
+            .collect();
+        let mut folded = Vec::new();
+        for (a, b) in folds {
+            folded.push((placed[a].1.after + 1, placed[b].1.after));
+            for (_, s) in &mut placed[a + 1..=b] {
+                s.rows = 0.0;
+            }
+        }
         let (ids, slots) = placed.into_iter().unzip();
         let last = if self.full_screen() {
             self.last_line()
         } else {
             self.last_drawn()
         };
-        (ids, Flow::new(self.first_line(), last, self.lines(), slots))
+        let flow = Flow::new(self.first_line(), last, self.lines(), slots);
+        (ids, flow.fold(folded))
     }
 
     pub(crate) fn flow(&self) -> Flow {
@@ -552,23 +643,102 @@ mod tests {
     fn under_a_wrapped_line_is_under_all_of_it() {
         let mut t = terminal(100);
         t.feed(b"a line that is longer than twenty\r\n$ ");
-        // Its first row is selected.
-        use crate::{Select, SelectKind};
-        t.select(Select::Start {
-            column: 0,
-            line: 0,
-            right_half: false,
-            kind: SelectKind::Chars,
-        });
-        t.select(Select::Extend {
-            column: 5,
-            line: 0,
-            right_half: true,
-        });
-        assert!(t.place_under_selection(1));
+        t.place(1, 0);
         assert_eq!(under(&t, 1).as_deref(), Some("r than twenty"));
-        t.select(Select::Clear);
-        assert!(!t.place_under_selection(2));
+    }
+
+    #[test]
+    fn a_block_under_another_stands_right_under_it() {
+        let mut t = terminal(100);
+        print(&mut t, 0..2);
+        t.place_at_prompt(1);
+        t.place_at_prompt(2);
+        assert!(t.place_under(3, 1));
+        assert_eq!(t.flow_with(|_| None).0, [1, 3, 2]);
+        // Again, as it moves off the prompt.
+        t.place_on_prompt(3);
+        assert!(t.place_under(3, 1));
+        assert_eq!(t.flow_with(|_| None).0, [1, 3, 2]);
+        assert!(!t.place_under(4, 9));
+        // The first row's, and as output goes by.
+        let mut t = terminal(100);
+        t.feed(b"$ ");
+        t.place_at_prompt(1);
+        t.place_under(2, 1);
+        assert_eq!(under(&t, 2).as_deref(), Some("top"));
+        print(&mut t, 0..30);
+        assert!(t.has_block(2));
+    }
+
+    #[test]
+    fn a_rail_runs_beside_the_rows_between_its_blocks() {
+        let mut t = terminal(100);
+        print(&mut t, 0..2);
+        t.place_at_prompt(1);
+        print(&mut t, 2..5);
+        let open = Rail { from: 1, to: None };
+        assert_eq!(t.beside(&open), Some((2, 5)), "down to the cursor");
+        t.place_at_prompt(2);
+        let rail = Rail {
+            from: 1,
+            to: Some(2),
+        };
+        assert_eq!((t.beside(&rail), t.row_under(1)), (Some((2, 4)), Some(2)));
+        print(&mut t, 5..20);
+        let (from, to) = t.beside(&rail).expect("beside");
+        assert_eq!(to - from, 2);
+        // Its end is gone: there is nothing to run to.
+        assert_eq!(
+            t.beside(&Rail {
+                from: 1,
+                to: Some(9)
+            }),
+            None
+        );
+        t.feed(b"\x1b[?1049h");
+        assert_eq!(t.beside(&rail), None);
+    }
+
+    /// The keys go from turn to turn, and past the newest to the end.
+    #[test]
+    fn scrolling_goes_from_block_to_block_and_back_to_the_newest_row() {
+        let mut t = terminal(1000);
+        for id in [1, 2, 3] {
+            print(&mut t, 0..40);
+            t.place_at_prompt(id);
+            t.set_block_rows(id, 1.0);
+        }
+        print(&mut t, 0..40);
+        let ids = [1, 2, 3];
+        let mut seen = vec![];
+        for older in [true, true, true, true, false, false, false] {
+            t.reveal_next(&ids, older);
+            seen.push(t.scrolled());
+        }
+        assert!(seen[0] > 0.0 && seen[0] < seen[1] && seen[1] < seen[2]);
+        assert_eq!(seen[3], seen[2], "there is none older");
+        assert_eq!(seen[4..], [seen[1], seen[0], 0.0]);
+        assert!(!t.is_scrolled());
+    }
+
+    #[test]
+    fn what_is_folded_closes_to_its_first_block_and_opens_again() {
+        let mut t = terminal(100);
+        print(&mut t, 0..2);
+        t.place_at_prompt(1);
+        t.set_block_rows(1, 1.0);
+        print(&mut t, 2..5);
+        t.place_at_prompt(2);
+        t.set_block_rows(2, 3.0);
+        t.feed(b"$ ");
+        let seen = |t: &Terminal| -> Vec<i32> { t.flow().rows(9.0, 6.0).map(|r| r.0).collect() };
+        t.fold(1, 2, true);
+        assert_eq!(seen(&t), [0, 1, 5]);
+        assert_eq!(t.flow().row(5), 3.0, "two rows and the first block");
+        print(&mut t, 9..30);
+        assert!(t.has_block(2));
+        t.fold(1, 2, false);
+        assert_eq!(seen(&t).len(), 6);
     }
 
     #[test]

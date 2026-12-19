@@ -150,8 +150,9 @@ mod tests {
             panic!("{ev:?}")
         };
         assert_eq!(a.text, "Deletes the folder.");
-        assert_eq!(a.commands[0].line, "rm -rf build");
-        assert_eq!(a.commands[0].danger.level, Level::Danger);
+        let step = a.command.as_ref().expect("a command");
+        assert_eq!(step.line, "rm -rf build");
+        assert_eq!(step.danger.level, Level::Danger);
     }
 
     #[tokio::test]

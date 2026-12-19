@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+pub mod kept;
 pub mod keys;
 pub mod sealed;
 pub mod shelf;
@@ -36,6 +37,13 @@ pub struct Safe {
     /// its text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_requests: Vec<tero_ai::audit::Record>,
+    /// The last conversation with AI on each host ([`kept`]).
+    #[serde(
+        default,
+        deserialize_with = "kept::readable",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub ai_talks: Vec<kept::Talk>,
 }
 
 impl Safe {
@@ -199,6 +207,9 @@ impl Safe {
             h.id = Uuid::new_v4();
             h
         } else {
+            if let Some(i) = self.ai_talks.iter().position(|t| t.host == id) {
+                to.ai_talks.push(self.ai_talks.remove(i));
+            }
             self.hosts.remove(at)
         };
         if let Auth::Key { identity } = &host.auth

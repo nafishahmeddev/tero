@@ -120,6 +120,7 @@ pub enum Message {
     ModelName(String),
     /// Show what is sent to a cloud model first, or don't.
     PreviewCloud(bool),
+    Remember(bool),
     /// Whether shells are asked to say how their commands end.
     ShellReports(bool),
     /// The API key, as it is typed.
@@ -201,6 +202,7 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
         Message::ModelName(m) => next.ai.set_model(m),
         Message::ShellReports(on) => next.ai.shell_reports = on,
         Message::PreviewCloud(on) => next.ai.preview_cloud = on,
+        Message::Remember(on) => next.ai.remember = on,
         Message::Key(k) => {
             state.key = k;
             return Action::None;
@@ -525,6 +527,11 @@ fn privacy_rows<'a>(set: &AiSettings, ai: Ai) -> Vec<Element<'a, Message>> {
             switch(set.preview_cloud, Message::PreviewCloud),
         ));
     }
+    rows.push(setting_row(
+        "Remember conversations",
+        Some("The last one on each host, for 7 days, sealed in your safe. Off deletes them."),
+        switch(set.remember, Message::Remember),
+    ));
     let sent = match ai.requests {
         0 => "None from this safe yet. Only the size and time are kept, never the text.".to_owned(),
         n => format!(

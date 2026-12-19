@@ -59,6 +59,21 @@ pub fn parse_partial(text: &str) -> Vec<Block> {
     parse(&settled(text))
 }
 
+/// The words `text` begins with, without its marks: the first heading or
+/// paragraph.
+pub fn first_words(text: &str) -> String {
+    parse(text)
+        .into_iter()
+        .find_map(|b| match b {
+            Block::Heading(_, runs) | Block::Paragraph(runs) => {
+                let words: String = runs.into_iter().map(|r| r.text).collect();
+                Some(words.split_whitespace().collect::<Vec<_>>().join(" "))
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// Blocks up to the end of `until`.
 fn blocks(events: &mut Parser<'_>, until: Option<TagEnd>) -> Vec<Block> {
     let mut out = vec![];
@@ -313,6 +328,14 @@ fn closed(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_words_come_without_their_marks() {
+        let said = "Port **8080** is taken by `node`.\n\nStop it.";
+        assert_eq!(first_words(said), "Port 8080 is taken by node.");
+        assert_eq!(first_words("# What to do\n\n1. Wait"), "What to do");
+        assert_eq!(first_words("```sh\nls\n```"), "");
+    }
 
     fn plain(text: &str) -> Run {
         Run {

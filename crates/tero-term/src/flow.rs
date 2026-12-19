@@ -23,6 +23,8 @@ pub struct Flow {
     height: f32,
     /// In reading order.
     slots: Vec<Slot>,
+    /// Rows that take no room, from the first to the last of each lot.
+    folded: Vec<(i32, i32)>,
 }
 
 impl Flow {
@@ -37,7 +39,29 @@ impl Flow {
             last,
             height: f32::from(height),
             slots,
+            folded: Vec::new(),
         }
+    }
+
+    /// With the rows of each of `folded` taking no room. The last row
+    /// always has its own.
+    pub fn fold(mut self, folded: Vec<(i32, i32)>) -> Self {
+        self.folded = folded
+            .into_iter()
+            .map(|(a, b)| (a.max(self.first), b.min(self.last - 1)))
+            .filter(|(a, b)| a <= b)
+            .collect();
+        self
+    }
+
+    fn is_folded(&self, line: i32) -> bool {
+        self.folded.iter().any(|(a, b)| (*a..=*b).contains(&line))
+    }
+
+    /// Rows from `from` up to `to` that take room.
+    fn rows_in(&self, from: i32, to: i32) -> i32 {
+        let hidden = |(a, b): &(i32, i32)| ((*b + 1).min(to) - (*a).max(from)).max(0);
+        to - from - self.folded.iter().map(hidden).sum::<i32>()
     }
 
     /// Rows taken by the blocks above row 0, which is where they count
@@ -55,12 +79,12 @@ impl Flow {
 
     /// The top of row `line`, from the top of the shell's screen.
     pub fn row(&self, line: i32) -> f32 {
-        let blocks = if line >= 0 {
-            self.head() + self.sum(|s| (0..line).contains(&s.after))
+        if line >= 0 {
+            let blocks = self.head() + self.sum(|s| (0..line).contains(&s.after));
+            self.rows_in(0, line) as f32 + blocks
         } else {
-            -self.sum(|s| (line..0).contains(&s.after))
-        };
-        line as f32 + blocks
+            -self.rows_in(line, 0) as f32 - self.sum(|s| (line..0).contains(&s.after))
+        }
     }
 
     /// The top of block `i`, as they are listed by [`Flow::slots`].
@@ -77,12 +101,12 @@ impl Flow {
             // Above everything.
             self.row(self.first) - self.sum(|s| s.after == slot.after)
         } else {
-            self.row(slot.after) + 1.0
+            let own = if self.is_folded(slot.after) { 0.0 } else { 1.0 };
+            self.row(slot.after) + own
         };
         under + before
     }
 
-    #[cfg(test)]
     pub fn slots(&self) -> &[Slot] {
         &self.slots
     }
@@ -136,14 +160,16 @@ impl Flow {
         (from..=self.last)
             .map(move |line| (line, self.row(line) - top))
             .take_while(move |(_, y)| *y < room)
-            .filter(|(_, y)| *y > -1.0)
+            .filter(move |(line, y)| *y > -1.0 && !self.is_folded(*line))
     }
 
     /// The row at `y`, or the one a block there is under.
     pub fn row_at(&self, y: f32) -> i32 {
         // Blocks only push rows down: the row is at most `y` in, and at
         // least that less every block.
-        let all = self.sum(|_| true);
+        // And folded ones pull them up.
+        let hidden: i32 = self.folded.iter().map(|(a, b)| b + 1 - a).sum();
+        let all = self.sum(|_| true) + hidden as f32;
         let (mut low, mut high) = (
             ((y - all).floor() as i32).clamp(self.first, self.last.max(self.first)),
             ((y + all).floor() as i32).clamp(self.first, self.last.max(self.first)),
@@ -273,6 +299,30 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn folded_rows_take_no_room_and_are_never_found() {
+        for first in [0, -30] {
+            let f = Flow::new(first, 20, 12, vec![slot(4, 2.0), slot(9, 0.0)]).fold(vec![(5, 9)]);
+            assert_eq!(f.row(5), f.row(10), "nothing stands between");
+            assert_eq!(f.row(10) - f.row(4), 3.0, "its row and the block");
+            assert_eq!(f.block(1), f.row(10));
+            let seen = shown(&f, 8.0);
+            assert!(seen.iter().all(|(l, _)| !(5..=9).contains(l)), "{seen:?}");
+            for line in (first..=4).chain(10..=20) {
+                assert_eq!(f.row_at(f.row(line) + 0.5), line);
+            }
+            let all = (20 - first + 1 - 5 + 2) as f32;
+            assert_eq!(f.most(), all - 12.0);
+        }
+        // In the scrollback, and over the edge into the screen.
+        let f = Flow::new(-30, 20, 12, vec![]).fold(vec![(-20, 3)]);
+        assert_eq!(f.row(4) - f.row(-21), 1.0);
+        assert_eq!(f.row_at(f.row(-21)), -21);
+        // The line being typed on is never among them.
+        let f = Flow::new(0, 5, 12, vec![]).fold(vec![(2, 5)]);
+        assert_eq!(f.rows(0.0, 12.0).last(), Some((5, 2.0)));
     }
 
     #[test]

@@ -99,6 +99,8 @@ pub enum TaskKind {
     Explain,
     Fix,
     Ask,
+    /// What the command an answer gave printed, and the step after it.
+    Next,
 }
 
 /// What Tero knows about the host from the session itself. A model never
@@ -129,11 +131,11 @@ pub enum Event {
 /// A finished answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
-    /// Its Markdown, without the commands below.
+    /// Its Markdown, without the command below.
     pub text: String,
-    /// The commands it suggests, in order. Each is one line with nothing
-    /// hidden in it; none is ever run by this crate.
-    pub commands: Vec<Command>,
+    /// The next step it suggests: one line with nothing hidden in it,
+    /// never run by this crate.
+    pub command: Option<Command>,
 }
 
 /// A command an answer suggests.

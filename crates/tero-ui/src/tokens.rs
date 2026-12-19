@@ -65,11 +65,6 @@ pub mod alpha {
 /// The AI layer (docs/design-system.md, "AI layer"): the only place
 /// glow, gradient and looping motion are allowed. Times in seconds.
 pub mod ai {
-    /// The progress line across the top of a working AI block.
-    pub const PROGRESS_HEIGHT: f32 = 2.0;
-    /// The lit share of the progress line, and one pass across it.
-    pub const PROGRESS_SPAN: f32 = 0.3;
-    pub const PROGRESS_CYCLE: f32 = 1.4;
     /// The shimmer's pass over "Thinking", and its width in letters.
     pub const SHIMMER_CYCLE: f32 = 1.6;
     pub const SHIMMER_BAND: f32 = 3.0;
@@ -149,6 +144,8 @@ pub mod prose {
     pub const ROW: f32 = 6.0;
     /// The longest line read comfortably, about 90 letters.
     pub const MEASURE: f32 = 720.0;
+    /// The most a question named in a line of other words takes: half that.
+    pub const QUESTION: f32 = MEASURE / 2.0;
     /// Inside a suggested command's well: its buttons carry the room.
     pub const COMMAND: iced::Padding = iced::Padding {
         top: 6.0,
@@ -169,13 +166,14 @@ pub mod prose {
 /// (`components::thread`), in the room beside the terminal's text.
 pub mod rail {
     pub const LINE: f32 = 2.0;
+    /// The column its marks stand in, at the terminal's edge: a mark's
+    /// width, which leaves 4 px to the terminal's text.
+    pub const WIDTH: f32 = super::icon::XS;
     /// The dot it begins with, beside the question.
     pub const START: f32 = 6.0;
-    /// From a turn's top to its mark, so that the mark is level with the
-    /// first line beside it: the question, a terminal's line, an answer.
-    pub const ABOVE_START: f32 = 5.0;
-    pub const ABOVE_LINE: f32 = 2.0;
-    pub const ABOVE_WORDS: f32 = 12.0;
+    /// From the top of what the model says to the middle of its first
+    /// line, where the mark stands.
+    pub const WORDS_MIDDLE: f32 = 18.0;
     /// The context meter: width and height.
     pub const METER: [f32; 2] = [48.0, 4.0];
 }

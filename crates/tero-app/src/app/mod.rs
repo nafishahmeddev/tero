@@ -28,7 +28,7 @@ mod view;
 mod workspaces;
 pub use ai::{
     KeyState as AiKey, Message as AiMessage, OnAnswer, OnQuestion, Target as AiTarget,
-    Test as AiTest, asks_first, target as ai_target,
+    Test as AiTest, target as ai_target,
 };
 pub use workspaces::{Rename, WorkspaceMessage};
 

@@ -3,13 +3,14 @@
 //! for. Rules T1–T7: docs/design/ai-thread.md.
 
 use crate::Prepared;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 /// Which turn, for as long as the thread lives.
 pub type TurnId = u64;
 
 /// One thing that happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Turn {
     Asked {
         words: Prepared,
@@ -25,7 +26,7 @@ pub enum Turn {
 }
 
 /// A command that ran.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ran {
     pub command: Option<Prepared>,
     pub folder: Option<Prepared>,
@@ -38,7 +39,7 @@ pub struct Ran {
 }
 
 /// A text that can be left out to make room.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Part {
     #[default]
     None,
@@ -106,7 +107,7 @@ const LEAST: usize = 1024;
 /// The most a thread holds, whatever the model: above what any is sent.
 pub const HELD: usize = 256 * 1024;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
     turns: Vec<(TurnId, Turn)>,
     next: TurnId,
@@ -143,8 +144,27 @@ impl Thread {
         Some(self.turns.remove(i).1)
     }
 
+    /// Take out every command that ran on another host called `host`.
+    pub fn take_host(&mut self, host: &str) {
+        let there = |t: &Turn| matches!(t, Turn::Ran(r) if r.on.as_deref() == Some(host));
+        self.turns.retain(|(_, t)| !there(t));
+    }
+
+    /// The first words it began with.
+    pub fn began(&self) -> Option<&str> {
+        self.turns().find_map(|t| match t {
+            Turn::Asked { words, .. } => Some(words.text()),
+            _ => None,
+        })
+    }
+
     pub fn turns(&self) -> impl DoubleEndedIterator<Item = &Turn> + ExactSizeIterator {
         self.turns.iter().map(|(_, t)| t)
+    }
+
+    /// Its turns with what they are known by.
+    pub fn entries(&self) -> impl Iterator<Item = (TurnId, &Turn)> {
+        self.turns.iter().map(|(id, t)| (*id, t))
     }
 
     pub fn is_empty(&self) -> bool {

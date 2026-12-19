@@ -1,7 +1,8 @@
 //! AI in one session: the question being typed at its prompt, the
 //! answers between its lines, the commands they suggest and how those
 //! ended. State only: `app/ai.rs` runs the model and the commands, and
-//! `screen/ai.rs` draws it; `conversation.rs` is what the model knows. Rules: docs/design/ai-v0.3.md.
+//! `screen/ai.rs` draws it; `conversation.rs` is what the model knows. Rules:
+//! docs/design/ai-thread.md.
 use crate::conversation::{Conversation, Kinds, Question};
 use crate::session::{Session, SessionId};
 use iced::task::Handle;
@@ -9,12 +10,11 @@ use iced::widget::text_editor::{Action, Content};
 use std::time::{Duration, Instant};
 use tero_ai::provider::address::Address;
 use tero_ai::{
-    AiError, AiPolicy, Answer, Command, Event, ProviderKind, Sight, Task, TaskKind, Turn, TurnId,
-    danger,
+    AiError, AiPolicy, Answer, Command, Event, ProviderKind, Task, TaskKind, Turn, TurnId, danger,
 };
 use tero_core::safe::Lookup;
 use tero_core::settings::AiSettings;
-use tero_term::{BlockId, Prompt, Ran};
+use tero_term::{BlockId, Prompt, PromptLine, Rail, Ran, Terminal};
 use tero_ui::format::count;
 use uuid::Uuid;
 
@@ -74,100 +74,7 @@ fn host(ai: &AiSettings) -> Option<String> {
     Some(at.authority().to_owned())
 }
 
-// ---- What goes with a question -------------------------------------------
-
-/// Something that goes with a question, as a chip that can be taken off.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Chip {
-    pub label: String,
-    pub what: With,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum With {
-    Folder(String),
-    Selection(String),
-    /// All that happened in the session before it.
-    Session,
-}
-
-/// `command` short enough for a chip.
-fn short(command: &str) -> String {
-    const LONGEST: usize = 40;
-    let line = command.lines().next().unwrap_or_default().trim();
-    if line.chars().count() <= LONGEST {
-        return line.to_owned();
-    }
-    let cut: String = line.chars().take(LONGEST).collect();
-    format!("{}…", cut.trim_end())
-}
-
-impl Chip {
-    /// What goes with a question by itself: the folder, the lines
-    /// selected, and the session so far, of which the model has `sight`.
-    /// `last` is its last command.
-    pub fn all(
-        folder: Option<&str>,
-        selection: Option<String>,
-        sight: Sight,
-        last: Option<&Ran>,
-    ) -> Vec<Self> {
-        let mut chips = Vec::new();
-        if let Some(f) = folder {
-            chips.push(Chip {
-                label: f.to_owned(),
-                what: With::Folder(f.to_owned()),
-            });
-        }
-        if let Some(text) = selection {
-            let n = text.trim_end().lines().count();
-            chips.push(Chip {
-                label: format!("{} selected", count(n, "line")),
-                what: With::Selection(text),
-            });
-        }
-        let one = last.filter(|_| sight.commands == 1 && sight.answers == 0);
-        let label = match (one.and_then(|r| Some((r, r.command.as_ref()?))), sight) {
-            (Some((r, c)), _) => {
-                let how = r.failed.as_ref().map(|f| format!(", {}", lower_first(f)));
-                format!("{}{}", short(c), how.unwrap_or_default())
-            }
-            (None, s) => {
-                let some = |n, what| (n > 0).then(|| count(n, what));
-                let both = [some(s.commands, "command"), some(s.answers, "answer")];
-                both.into_iter().flatten().collect::<Vec<_>>().join(", ")
-            }
-        };
-        if !label.is_empty() {
-            chips.push(Chip {
-                label,
-                what: With::Session,
-            });
-        }
-        chips
-    }
-
-    /// `q` with what `chips` says goes with it.
-    pub fn attach(chips: &[Chip], mut q: Question) -> Question {
-        q.goes_on = chips.iter().any(|c| c.what == With::Session);
-        for chip in chips {
-            match &chip.what {
-                With::Folder(f) => q.folder = Some(f.clone()),
-                With::Selection(s) => q.lines = Some(s.clone()),
-                With::Session => {}
-            }
-        }
-        q
-    }
-}
-
-fn lower_first(s: &str) -> String {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map(|c| c.to_lowercase().chain(chars).collect())
-        .unwrap_or_default()
-}
+// ---- The question being typed --------------------------------------------
 
 /// The question being typed.
 pub struct Ask {
@@ -175,22 +82,35 @@ pub struct Ask {
     pub words: Content,
     /// It stands where the prompt was, which is not drawn meanwhile.
     pub at_prompt: bool,
-    pub chips: Vec<Chip>,
-    /// The host as its chip says it.
-    pub host: String,
+    /// The folder that goes with it.
+    pub folder: Option<String>,
+    /// The lines selected for it.
+    pub lines: Option<String>,
+    /// Those as they are said: "3 lines selected".
+    pub picked: String,
+    /// What the model sees is listed one by one.
+    pub listed: bool,
     /// Which of the questions asked before is shown, and what was typed
     /// before it was.
     recalled: Option<(usize, String)>,
 }
 
 impl Ask {
-    pub fn new(block: BlockId, at_prompt: bool, host: String, chips: Vec<Chip>) -> Self {
+    pub fn new(
+        block: BlockId,
+        at_prompt: bool,
+        folder: Option<String>,
+        lines: Option<String>,
+    ) -> Self {
+        let n = lines.as_ref().map_or(0, |l| l.trim_end().lines().count());
         Self {
             block,
             words: Content::new(),
             at_prompt,
-            chips,
-            host,
+            folder,
+            lines,
+            picked: format!("{} selected", count(n, "line")),
+            listed: false,
             recalled: None,
         }
     }
@@ -228,6 +148,14 @@ impl Ask {
             None => self.fill(&typed),
         }
     }
+}
+
+fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .map(|c| c.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 // ---- What is sent --------------------------------------------------------
@@ -299,16 +227,25 @@ impl Sent {
 
 // ---- Questions and answers -----------------------------------------------
 
-/// A question and what came of it.
+/// A question as the line it was asked on.
+#[derive(Debug)]
+pub struct Asked {
+    pub words: String,
+    /// The shell's prompt as it stood there.
+    pub prompt: Option<PromptLine>,
+}
+
+/// What was put to the model at once, and what came of it: an answer to
+/// a question, or the step after a command's output.
 #[derive(Debug)]
 pub struct Exchange {
     pub block: BlockId,
-    /// The question as it is shown.
-    pub question: String,
+    /// `None`: it goes on by itself from the command before it.
+    pub question: Option<Asked>,
     /// The question as it is put to the model, to ask it again.
     pub asks: Question,
-    /// Its place in the conversation.
-    pub asked: TurnId,
+    /// Its place in the conversation, when it is a turn there.
+    asked: Option<TurnId>,
     pub task: Box<Task>,
     /// Who answers: the provider its last request went to.
     pub source: String,
@@ -332,20 +269,32 @@ pub enum Stage {
     },
     Answered {
         text: String,
-        steps: Vec<Step>,
-        /// The step the keys are for.
-        at: usize,
+        step: Option<Step>,
     },
     Failed(AiError),
 }
 
-/// A command an answer suggests, and where it stands.
+/// The command an answer suggests, and where it stands.
 #[derive(Debug)]
 pub struct Step {
     pub command: Command,
     pub state: StepState,
-    /// Where it ran: the session, and the mark on its line there.
-    pub place: Option<(SessionId, BlockId)>,
+    /// Where it is offered.
+    pub block: BlockId,
+    /// It waits on the prompt line; else it stands under its answer.
+    pub waits: bool,
+    /// Where it ran.
+    pub place: Option<Place>,
+}
+
+/// A command's own lines in a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub on: SessionId,
+    /// Stands at the line it was run on.
+    pub mark: BlockId,
+    /// Stands after its output, once it ended.
+    pub end: Option<BlockId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,27 +305,14 @@ pub enum StepState {
     /// For its session's prompt.
     Waiting,
     Running,
-    Ran(String),
-    Failed {
-        said: String,
-        ran: Option<Ran>,
+    Ended {
+        how: String,
+        /// `None`: stopped by hand, or its shell doesn't say.
+        well: Option<bool>,
     },
-    NotRun,
 }
 
 impl Exchange {
-    fn new(block: BlockId, question: String, asks: Question, asked: TurnId, task: Task) -> Self {
-        Self {
-            block,
-            question,
-            asks,
-            asked,
-            task: Box::new(task),
-            source: String::new(),
-            stage: Stage::Failed(AiError::Cancelled),
-        }
-    }
-
     pub fn preview(&mut self, sends: Preview) {
         self.stage = Stage::Preview {
             sends,
@@ -398,9 +334,10 @@ impl Exchange {
         };
     }
 
-    /// What happened last before it was a command.
+    /// What happened last, but for the question, was a command.
     pub fn reads_a_command(&self) -> bool {
-        let before = self.task.thread.turns().nth_back(1);
+        let back = usize::from(self.question.is_some());
+        let before = self.task.thread.turns().nth_back(back);
         matches!(before, Some(Turn::Ran(_)))
     }
 
@@ -412,23 +349,23 @@ impl Exchange {
         }
     }
 
-    pub fn steps(&self) -> &[Step] {
+    pub fn step(&self) -> Option<&Step> {
         match &self.stage {
-            Stage::Answered { steps, .. } => steps,
-            _ => &[],
-        }
-    }
-
-    pub fn step_mut(&mut self, i: usize) -> Option<&mut Step> {
-        match &mut self.stage {
-            Stage::Answered { steps, .. } => steps.get_mut(i),
+            Stage::Answered { step, .. } => step.as_ref(),
             _ => None,
         }
     }
 
-    /// Takes what request `run` brought. Returns how it ended, when it
-    /// has.
-    fn on_event(&mut self, run: u64, event: Event) -> Option<Result<(), AiError>> {
+    pub fn step_mut(&mut self) -> Option<&mut Step> {
+        match &mut self.stage {
+            Stage::Answered { step, .. } => step.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// Takes what request `run` brought; a step it suggests is offered in
+    /// `block`. Returns how it ended, when it has.
+    fn on_event(&mut self, run: u64, event: Event, block: BlockId) -> Option<Result<(), AiError>> {
         let Stage::Working {
             started,
             text,
@@ -451,9 +388,15 @@ impl Exchange {
                 *last = Instant::now();
                 None
             }
-            Event::Done(Answer { text, commands }) => {
-                let steps = commands.into_iter().map(Step::new).collect();
-                self.stage = Stage::Answered { text, steps, at: 0 };
+            Event::Done(Answer { text, command }) => {
+                let step = command.map(|command| Step {
+                    command,
+                    state: StepState::Ready,
+                    block,
+                    waits: false,
+                    place: None,
+                });
+                self.stage = Stage::Answered { text, step };
                 Some(Ok(()))
             }
             Event::Failed(e) => {
@@ -472,98 +415,22 @@ impl Exchange {
         if text.trim().is_empty() {
             return false;
         }
-        self.stage = Stage::Answered {
-            text,
-            steps: Vec::new(),
-            at: 0,
-        };
+        self.stage = Stage::Answered { text, step: None };
         true
     }
 
-    /// The step the keys run: the one chosen, or else the first that can
-    /// be.
-    pub fn key_step(&self) -> Option<usize> {
-        let Stage::Answered { steps, at, .. } = &self.stage else {
-            return None;
-        };
-        let ready = |i: &usize| steps.get(*i).is_some_and(|s| s.state == StepState::Ready);
-        Some(*at)
-            .filter(ready)
-            .or_else(|| (0..steps.len()).find(ready))
-    }
-
-    /// The keys go to the next step that can be run, or the one before.
-    fn choose(&mut self, forward: bool) {
-        let Some(now) = self.key_step() else { return };
-        let Stage::Answered { steps, at, .. } = &mut self.stage else {
-            return;
-        };
-        let n = steps.len();
-        let next = (1..=n)
-            .map(|d| (if forward { now + d } else { now + n - d }) % n)
-            .find(|i| steps[*i].state == StepState::Ready);
-        *at = next.unwrap_or(now);
-    }
-
-    /// Whether every step can run in turn, on a host that doesn't ask
-    /// before each: more than one, all still to run here, and none that changes anything.
-    pub fn can_run_all(&self) -> bool {
-        let steps = self.steps();
-        steps.len() > 1
-            && steps.iter().all(|s| {
-                s.state == StepState::Ready
-                    && s.command.host.is_none()
-                    && s.command.danger.level == danger::Level::Safe
-            })
-    }
-
-    /// What became of it, for its one line once it is closed.
-    pub fn came_to(&self) -> String {
-        match &self.stage {
-            Stage::Failed(e) => return e.short().to_owned(),
-            Stage::Preview { .. } => return "Not sent".to_owned(),
-            Stage::Working { .. } => return "Answering".to_owned(),
-            Stage::Answered { .. } => {}
-        }
-        let steps = self.steps();
-        let ran = |s: &&Step| matches!(s.state, StepState::Ran(_) | StepState::Failed { .. });
-        let Some(last) = steps.iter().rfind(ran) else {
-            return match steps.len() {
-                0 => "Answered".to_owned(),
-                n => format!("{}, not run", count(n, "command")),
-            };
-        };
-        let how = match &last.state {
-            StepState::Ran(said) | StepState::Failed { said, .. } => lower_first(said),
-            _ => String::new(),
-        };
-        match steps.iter().filter(ran).count() {
-            1 => format!("{}, {how}", short(&last.command.line)),
-            n => format!("{} ran, the last {how}", count(n, "command")),
-        }
-    }
-
-    /// Questions that follow from its commands.
-    pub fn next(&self) -> &'static [&'static str] {
-        let harmful = self.steps().iter().any(|s| {
-            s.command.danger.level == danger::Level::Danger
-                && matches!(s.state, StepState::Ready | StepState::Confirm(_))
-        });
-        if harmful {
-            &["Show what it would change first"]
-        } else {
-            &[]
-        }
-    }
-}
-
-impl Step {
-    fn new(command: Command) -> Self {
-        Self {
-            command,
-            state: StepState::Ready,
-            place: None,
-        }
+    /// Every block it has in its terminal.
+    pub fn blocks(&self) -> impl Iterator<Item = BlockId> {
+        let step = self.step();
+        let place = step.and_then(|s| s.place);
+        [
+            Some(self.block),
+            step.map(|s| s.block),
+            place.map(|p| p.mark),
+            place.and_then(|p| p.end),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -579,38 +446,96 @@ pub fn question(command: &Command, host: &str, host_asks: bool) -> Option<String
     host_asks.then(|| format!("Run on {host}? It asks before every command."))
 }
 
+/// One conversation as it stands in the terminal: what a line down its
+/// edge joins.
+#[derive(Debug, Default)]
+pub struct Chat {
+    /// Oldest first.
+    pub said: Vec<Exchange>,
+    /// Closed to its first line.
+    pub folded: bool,
+    /// Another was started: nothing is added to it.
+    over: bool,
+}
+
+/// Where a conversation's line ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    At(BlockId),
+    /// Its command prints still.
+    Open,
+}
+
+impl Chat {
+    fn end(&self, here: SessionId) -> Option<End> {
+        let last = self.said.last()?;
+        let Some(step) = last.step() else {
+            return Some(End::At(last.block));
+        };
+        Some(match step.place.filter(|p| p.on == here) {
+            Some(Place { end: Some(end), .. }) => End::At(end),
+            Some(Place { end: None, .. }) => End::Open,
+            None => End::At(step.block),
+        })
+    }
+
+    /// What came of it, for its one line while it is folded.
+    pub fn came_to(&self) -> String {
+        let steps: Vec<&Step> = self.said.iter().filter_map(Exchange::step).collect();
+        let mut ran = steps.iter().filter_map(|s| match &s.state {
+            StepState::Ended { how, .. } => Some(how),
+            _ => None,
+        });
+        let (n, last) = (ran.clone().count(), ran.next_back());
+        match (n, last, self.said.last().map(|e| &e.stage)) {
+            (_, _, Some(Stage::Failed(e))) => e.short().to_owned(),
+            (_, _, Some(Stage::Preview { .. })) => "Not sent".to_owned(),
+            (_, _, Some(Stage::Working { .. })) => "Answering".to_owned(),
+            (0, _, _) if steps.is_empty() => "Answered".to_owned(),
+            (0, _, _) => "Its command was not run".to_owned(),
+            // What the last one printed was answered.
+            (n, _, Some(Stage::Answered { step: None, .. })) => count(n, "command"),
+            (n, Some(how), _) => format!("{}, the last {}", count(n, "command"), lower_first(how)),
+            (n, None, _) => count(n, "command"),
+        }
+    }
+}
+
 // ---- Commands that run ---------------------------------------------------
 
 /// A step on its way: waiting for its session's prompt, or running.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Run {
+    /// The answer that suggests it.
     pub block: BlockId,
-    pub step: usize,
     /// The session it runs in.
     pub on: SessionId,
-    /// The steps after it follow.
-    pub all: bool,
     pub since: Option<Instant>,
 }
 
 /// How a command that ran came out, in words.
 fn outcome(ran: Option<&Ran>, took: Duration) -> StepState {
+    let ended = |how: String, well| StepState::Ended { how, well };
     let Some(r) = ran else {
-        return StepState::Ran("Ran".to_owned());
-    };
-    let failed = |said: String| StepState::Failed {
-        said,
-        ran: Some(r.clone()),
+        return ended("Ran".to_owned(), None);
     };
     match (r.exit, &r.failed) {
-        (Some(0), _) => StepState::Ran(format!("Done in {}", tero_ui::format::seconds(took))),
+        (Some(0), _) => ended(
+            format!("Done in {}", tero_ui::format::seconds(took)),
+            Some(true),
+        ),
         // Ctrl+C, Ctrl+Z: the person's own doing.
-        (Some(130), _) => StepState::Ran("Stopped".to_owned()),
-        (Some(148), _) => StepState::Ran("Paused".to_owned()),
-        (_, Some(said)) => failed(said.clone()),
-        (Some(e), None) => failed(format!("Exit {e}")),
-        (None, None) => StepState::Ran("Ran".to_owned()),
+        (Some(130), _) => ended("Stopped".to_owned(), None),
+        (Some(148), _) => ended("Paused".to_owned(), None),
+        (_, Some(said)) => ended(said.clone(), Some(false)),
+        (Some(e), None) => ended(format!("Exit {e}"), Some(false)),
+        (None, None) => ended("Ran".to_owned(), None),
     }
+}
+
+/// Whether the person stopped it (Ctrl+C, Ctrl+Z).
+fn by_hand(ran: &Ran) -> bool {
+    matches!(ran.exit, Some(130 | 148))
 }
 
 /// Why a command can't run in `s` now.
@@ -637,23 +562,31 @@ pub fn at_prompt(line: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-// ---- A session's conversation --------------------------------------------
+// ---- A session's conversations -------------------------------------------
 
 /// The line under something in the terminal that offers AI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hint {
     pub block: BlockId,
-    /// How the command above it failed. `None`: it says how to ask, the
-    /// first time.
-    pub failed: Option<Ran>,
+    pub offers: Offer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offer {
+    /// A fix for the command above it, which failed.
+    Fix(Ran),
+    /// It says how to ask, the first time.
+    HowToAsk,
+    /// To go on with the last conversation on this host, which began with
+    /// `what` and last went on at `at`.
+    GoOn { what: String, at: u64 },
 }
 
 /// What the run key does now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyRuns {
-    Step(BlockId, usize),
-    /// Look for a fix for the step that failed.
-    FixStep(BlockId, usize),
+    /// The step the answer in this block suggests.
+    Step(BlockId),
     /// Look for a fix for the command that failed.
     FixHint,
 }
@@ -662,14 +595,13 @@ pub enum KeyRuns {
 #[derive(Default)]
 pub struct Talk {
     pub ask: Option<Ask>,
-    /// Oldest first.
-    pub said: Vec<Exchange>,
-    /// The one answer that is open.
-    pub open: Option<BlockId>,
+    /// The conversations in its terminal, oldest first. The last one goes
+    /// on, unless it is over.
+    pub chats: Vec<Chat>,
     pub hint: Option<Hint>,
     pub run: Option<Run>,
-    /// Esc, Tab and Return mean the open answer: nothing was typed at the
-    /// prompt since it opened.
+    /// Esc and Return mean the newest answer: nothing was typed at the
+    /// prompt since it came.
     pub held: bool,
     /// Questions asked, for Up.
     asked: Vec<String>,
@@ -679,25 +611,46 @@ pub struct Talk {
     agreed: Kinds,
     /// What AI knows of the session.
     pub talk: Conversation,
+    /// The last conversation on its host was offered, or is no more.
+    pub offered: bool,
 }
 
 impl Talk {
+    pub fn exchanges(&self) -> impl DoubleEndedIterator<Item = &Exchange> {
+        self.chats.iter().flat_map(|c| &c.said)
+    }
+
+    pub fn exchanges_mut(&mut self) -> impl Iterator<Item = &mut Exchange> {
+        self.chats.iter_mut().flat_map(|c| &mut c.said)
+    }
+
     pub fn exchange(&self, block: BlockId) -> Option<&Exchange> {
-        self.said.iter().find(|e| e.block == block)
+        self.exchanges().find(|e| e.block == block)
     }
 
     pub fn exchange_mut(&mut self, block: BlockId) -> Option<&mut Exchange> {
-        self.said.iter_mut().find(|e| e.block == block)
+        self.exchanges_mut().find(|e| e.block == block)
     }
 
-    pub fn opened(&self) -> Option<&Exchange> {
-        self.open.and_then(|b| self.exchange(b))
+    /// The conversation that goes on.
+    fn going(&self) -> Option<&Chat> {
+        self.chats.last().filter(|c| !c.over)
     }
 
-    /// The text selected in the open answer.
+    /// The block the conversation that goes on begins at.
+    pub fn begins(&self) -> Option<BlockId> {
+        self.going()?.said.first().map(|e| e.block)
+    }
+
+    /// The last thing said in the conversation that goes on.
+    pub fn newest(&self) -> Option<&Exchange> {
+        self.going()?.said.last()
+    }
+
+    /// The text selected in an answer.
     pub fn picked(&self) -> Option<&str> {
         let (block, text) = self.picked.as_ref()?;
-        (self.open == Some(*block)).then_some(text.as_str())
+        self.exchange(*block).map(|_| text.as_str())
     }
 
     /// Whether the question's field has the keyboard.
@@ -706,48 +659,87 @@ impl Talk {
     }
 
     pub fn working(&self) -> bool {
-        self.said.iter().any(|e| e.work().is_some())
+        self.exchanges().any(|e| e.work().is_some())
     }
 
     /// Put `asks` to the model after all that happened, `ran` included,
-    /// its answer going to `block`, in place of the one open. `false`:
-    /// there is nothing to ask.
+    /// its answer going to `block`. `question`: the line it stands on;
+    /// `None`: it goes on from the command before it. `false`: there is
+    /// nothing to ask.
     pub fn say<'a>(
         &mut self,
         block: BlockId,
-        question: String,
+        question: Option<Asked>,
         asks: Question,
         ran: impl Iterator<Item = &'a Ran>,
         room: usize,
     ) -> bool {
         self.talk.hear(ran, None);
-        let Some(asked) = self.talk.ask(&asks) else {
+        let asked = if question.is_some() {
+            let Some(turn) = self.talk.ask(&asks) else {
+                return false;
+            };
+            Some(turn)
+        } else {
+            None
+        };
+        let task = Box::new(self.talk.task(&asks, room));
+        if self.going().is_none() {
+            self.chats.push(Chat::default());
+        }
+        let Some(chat) = self.chats.last_mut() else {
             return false;
         };
-        let Some(task) = self.talk.task(&asks, room) else {
-            return false;
-        };
-        self.open = Some(block);
+        chat.folded = false;
+        chat.said.push(Exchange {
+            block,
+            question,
+            asks,
+            asked,
+            task,
+            source: String::new(),
+            stage: Stage::Failed(AiError::Cancelled),
+        });
         self.held = true;
-        self.said
-            .push(Exchange::new(block, question, asks, asked, task));
         true
     }
 
-    /// Ask `block`'s question again, as it failed, after all that happened since.
+    /// Ask `block`'s question again, as it failed, after all that
+    /// happened since.
     pub fn again<'a>(
         &mut self,
         block: BlockId,
         ran: impl Iterator<Item = &'a Ran>,
         room: usize,
     ) -> Option<()> {
+        let all = self.chats.iter_mut().flat_map(|c| &mut c.said);
         let failed = |e: &&mut Exchange| e.block == block && matches!(e.stage, Stage::Failed(_));
-        let e = self.said.iter_mut().find(failed)?;
-        self.talk.take_back(e.asked);
+        let e = all.into_iter().find(failed)?;
+        if let Some(asked) = e.asked {
+            self.talk.take_out(asked);
+        }
         self.talk.hear(ran, None);
-        e.asked = self.talk.ask(&e.asks)?;
-        *e.task = self.talk.task(&e.asks, room)?;
+        if e.asked.is_some() {
+            e.asked = Some(self.talk.ask(&e.asks)?);
+        }
+        *e.task = self.talk.task(&e.asks, room);
+        self.held = true;
         Some(())
+    }
+
+    /// The next question starts a conversation of its own, and knows
+    /// nothing of what `ran` so far.
+    /// There is a conversation that the next question goes on with.
+    pub fn goes_on(&self) -> bool {
+        self.begins().is_some() || self.talk.keeps().is_some()
+    }
+
+    pub fn begin_anew<'a>(&mut self, ran: impl Iterator<Item = &'a Ran>) {
+        self.talk.begin_anew(ran);
+        if let Some(c) = self.chats.last_mut() {
+            c.over = true;
+        }
+        self.held = false;
     }
 
     pub fn remember(&mut self, question: &str) {
@@ -775,29 +767,40 @@ impl Talk {
         self.agreed = Kinds::default();
     }
 
-    /// Takes what request `run` brought: what it had sent and how it
-    /// ended, when it has.
-    pub fn on_event(&mut self, run: u64, event: Event) -> Option<(Sent, Result<(), AiError>)> {
+    /// Takes what request `run` brought: the answer's block, what it had
+    /// sent and how it ended, when it has. A step it suggests is offered
+    /// in `step`.
+    pub fn on_event(
+        &mut self,
+        run: u64,
+        event: Event,
+        step: BlockId,
+    ) -> Option<(BlockId, Sent, Result<(), AiError>)> {
         let is_it = |e: &&mut Exchange| e.work().is_some_and(|w| w.run == run);
-        let e = self.said.iter_mut().find(is_it)?;
+        let e = self
+            .chats
+            .iter_mut()
+            .flat_map(|c| &mut c.said)
+            .find(is_it)?;
         let sent = e.work()?.sent;
-        let ended = e.on_event(run, event)?;
-        if let Stage::Answered { text, steps, .. } = &e.stage {
-            let lines = steps.iter().map(|s| s.command.line.as_str());
-            self.talk.answer(text, lines);
+        let ended = e.on_event(run, event, step)?;
+        if let Stage::Answered { text, step } = &e.stage {
+            let line = step.as_ref().map(|s| s.command.line.as_str());
+            self.talk.answer(text, line);
         }
-        Some((sent, ended))
+        Some((e.block, sent, ended))
     }
 
-    /// Stops the model answering `block`. What it had sent, and its
-    /// question when nothing had come and there is nothing to show.
+    /// Stops the model answering `block`. What it had sent, and the
+    /// exchange taken out when nothing had come and there is nothing to
+    /// show.
     pub fn stop(&mut self, block: BlockId) -> Option<(Sent, Option<Exchange>)> {
         let e = self.exchange_mut(block)?;
         let sent = e.work()?.sent;
         let came = e.stop();
         if let (true, Stage::Answered { text, .. }) = (came, &e.stage) {
             let text = text.clone();
-            self.talk.answer(&text, std::iter::empty());
+            self.talk.answer(&text, None);
         }
         let gone = (!came).then(|| self.take(block)).flatten();
         Some((sent, gone))
@@ -805,13 +808,18 @@ impl Talk {
 
     /// Take `block`'s exchange out, with its question if it has no answer.
     pub fn take(&mut self, block: BlockId) -> Option<Exchange> {
-        let i = self.said.iter().position(|e| e.block == block)?;
-        if self.open == Some(block) {
-            self.open = None;
+        let mut gone = None;
+        for c in &mut self.chats {
+            if let Some(i) = c.said.iter().position(|e| e.block == block) {
+                gone = Some(c.said.remove(i));
+            }
         }
-        let e = self.said.remove(i);
-        if !matches!(e.stage, Stage::Answered { .. }) {
-            self.talk.take_back(e.asked);
+        self.chats.retain(|c| !c.said.is_empty());
+        let e = gone?;
+        if let Some(asked) = e.asked
+            && !matches!(e.stage, Stage::Answered { .. })
+        {
+            self.talk.take_out(asked);
         }
         Some(e)
     }
@@ -821,43 +829,41 @@ impl Talk {
         if self.ask.is_some() || self.run.is_some() {
             return None;
         }
-        if self.hint.as_ref().is_some_and(|h| h.failed.is_some()) {
+        if matches!(&self.hint, Some(h) if matches!(h.offers, Offer::Fix(_))) {
             return Some(KeyRuns::FixHint);
         }
-        let e = self.opened()?;
-        let confirming = |s: &Step| matches!(s.state, StepState::Confirm(_));
-        if e.steps().iter().any(confirming) {
+        let e = self.newest()?;
+        (e.step()?.state == StepState::Ready).then_some(KeyRuns::Step(e.block))
+    }
+
+    /// The answer whose step stands on the prompt line, if that is free.
+    pub fn waiting(&self) -> Option<BlockId> {
+        if !self.held || self.ask.is_some() || self.run.is_some() {
             return None;
         }
-        if let Some(i) = e.key_step() {
-            return Some(KeyRuns::Step(e.block, i));
-        }
-        let failed = |s: &Step| matches!(s.state, StepState::Failed { .. });
-        let i = e.steps().iter().position(failed)?;
-        Some(KeyRuns::FixStep(e.block, i))
+        let e = self.newest()?;
+        matches!(e.step()?.state, StepState::Ready | StepState::Confirm(_)).then_some(e.block)
     }
 
-    /// Whether Esc means the answer, not the shell.
+    /// Whether Esc means the newest answer, not the shell: there is
+    /// something to stop, to take back or to set aside.
     pub fn takes_escape(&self) -> bool {
-        self.held && (self.opened().is_some() || self.run.is_some())
-    }
-
-    pub fn choose(&mut self, forward: bool) {
-        if let Some(e) = self.open.and_then(|b| self.exchange_mut(b)) {
-            e.choose(forward);
-        }
+        self.held
+            && (self.waiting().is_some()
+                || self.run.is_some_and(|r| r.since.is_none())
+                || self
+                    .newest()
+                    .is_some_and(|e| e.previewing() || e.work().is_some()))
     }
 
     /// A step that asks first is not run after all.
     pub fn unask(&mut self) -> bool {
-        let steps = self.said.iter_mut().flat_map(|e| match &mut e.stage {
-            Stage::Answered { steps, .. } => steps.iter_mut(),
-            _ => [].iter_mut(),
-        });
         let mut any = false;
-        for s in steps.filter(|s| matches!(s.state, StepState::Confirm(_))) {
-            s.state = StepState::Ready;
-            any = true;
+        for s in self.exchanges_mut().filter_map(Exchange::step_mut) {
+            if matches!(s.state, StepState::Confirm(_)) {
+                s.state = StepState::Ready;
+                any = true;
+            }
         }
         any
     }
@@ -865,68 +871,44 @@ impl Talk {
     /// The step that runs goes to `state`.
     pub fn set_run(&mut self, state: StepState) {
         if let Some(r) = self.run
-            && let Some(s) = self.exchange_mut(r.block).and_then(|e| e.step_mut(r.step))
+            && let Some(s) = self.exchange_mut(r.block).and_then(Exchange::step_mut)
         {
             s.state = state;
         }
     }
 
-    /// The command running ended as `ran` says. The next step follows if
-    /// all are to run and it went well; else those left are not run.
-    pub fn ended(&mut self, ran: Option<&Ran>) {
+    /// The step that runs has printed all it will, down to block `end`.
+    pub fn set_end(&mut self, end: BlockId) {
+        if let Some(r) = self.run.filter(|r| r.since.is_some())
+            && let Some(s) = self.exchange_mut(r.block).and_then(Exchange::step_mut)
+            && let Some(place) = &mut s.place
+        {
+            place.end = Some(end);
+        }
+    }
+
+    /// The command running ended as `ran` says. `true`: what it printed
+    /// is for the model to read, and to say what follows.
+    pub fn ended(&mut self, ran: Option<&Ran>) -> bool {
         let Some(r) = self.run.filter(|r| r.since.is_some()) else {
-            return;
+            return false;
         };
         let took = r.since.map(|s| s.elapsed()).unwrap_or_default();
-        let state = outcome(ran, took);
-        let went_well = ran.is_some_and(|r| r.exit == Some(0));
-        self.set_run(state);
+        self.set_run(outcome(ran, took));
         self.run = None;
-        self.held = true;
-        if !r.all {
-            return;
-        }
-        let next = Run {
-            step: r.step + 1,
-            since: None,
-            ..r
-        };
-        let more = self
-            .exchange(r.block)
-            .is_some_and(|e| next.step < e.steps().len());
-        if more && went_well {
-            self.run = Some(next);
-            self.set_run(StepState::Waiting);
-        } else {
-            self.leave(r.block, next.step);
-        }
+        let its = |e: &Exchange| e.block == r.block;
+        let goes_on = self.going().is_some_and(|c| c.said.iter().any(its));
+        goes_on && self.ask.is_none() && !self.working() && ran.is_some_and(|r| !by_hand(r))
     }
 
-    /// Steps of `block` from `from` on are not run.
-    fn leave(&mut self, block: BlockId, from: usize) {
-        if let Some(Stage::Answered { steps, .. }) = self.exchange_mut(block).map(|e| &mut e.stage)
-        {
-            for s in steps.iter_mut().skip(from) {
-                s.state = StepState::NotRun;
-            }
-        }
-    }
-
-    /// Run nothing more after the step that is running. `false`: nothing
-    /// was to follow.
-    pub fn run_no_more(&mut self) -> bool {
-        let Some(r) = &mut self.run else { return false };
-        let (block, step, waits) = (r.block, r.step, r.since.is_none());
-        if !r.all && !waits {
+    /// The step waiting for a prompt is not run after all. `false`: none
+    /// waits.
+    pub fn wait_no_more(&mut self) -> bool {
+        if self.run.is_none_or(|r| r.since.is_some()) {
             return false;
         }
-        r.all = false;
-        if waits {
-            self.run = None;
-            self.leave(block, step);
-        } else {
-            self.leave(block, step + 1);
-        }
+        self.set_run(StepState::Ready);
+        self.run = None;
         true
     }
 
@@ -934,17 +916,14 @@ impl Talk {
     pub fn run_lost(&mut self) {
         let Some(r) = self.run else { return };
         self.set_run(if r.since.is_some() {
-            StepState::Failed {
-                said: "The session ended".to_owned(),
-                ran: None,
+            StepState::Ended {
+                how: "The session ended".to_owned(),
+                well: Some(false),
             }
         } else {
             StepState::Ready
         });
         self.run = None;
-        if r.all {
-            self.leave(r.block, r.step + 1);
-        }
     }
 
     /// Something was typed at the prompt: its keys are the shell's.
@@ -952,10 +931,118 @@ impl Talk {
         self.held = false;
     }
 
+    /// The lines down the edge of session `here`'s terminal, one for each
+    /// conversation that is not folded.
+    pub fn rails(&self, here: SessionId) -> Vec<Rail> {
+        let asks = self.ask.as_ref().filter(|_| self.going().is_some());
+        let last = self.chats.len().saturating_sub(1);
+        let of = |(i, c): (usize, &Chat)| {
+            let from = c.said.first()?.block;
+            let to = match (asks, c.end(here)?) {
+                (Some(a), _) if i == last => Some(a.block),
+                (_, End::At(b)) => Some(b),
+                (_, End::Open) => None,
+            };
+            (!c.folded).then_some(Rail { from, to })
+        };
+        self.chats.iter().enumerate().filter_map(of).collect()
+    }
+
+    /// Close the conversation that begins at `block` to one line, or open
+    /// it: from which block to which. `None`: there is none, or it is at
+    /// work.
+    pub fn fold(&mut self, block: BlockId, here: SessionId) -> Option<(BlockId, BlockId, bool)> {
+        let c = self
+            .chats
+            .iter_mut()
+            .find(|c| c.said.first().is_some_and(|e| e.block == block))?;
+        let Some(End::At(end)) = c.end(here) else {
+            return None;
+        };
+        let busy = |e: &Exchange| e.work().is_some() || e.previewing();
+        if c.said.iter().any(busy) {
+            return None;
+        }
+        c.folded = !c.folded;
+        Some((block, end, c.folded))
+    }
+
+    /// Where its turns stand in the terminal, in order.
+    pub fn turns(&self) -> Vec<BlockId> {
+        let open = self.chats.iter().flat_map(|c| {
+            let shown = if c.folded { 1 } else { c.said.len() };
+            &c.said[..shown]
+        });
+        open.map(|e| e.block).collect()
+    }
+
+    /// Open every conversation that is folded, to find text in it.
+    pub fn unfold(&mut self, terminal: &mut Terminal) {
+        for c in self.chats.iter_mut().filter(|c| c.folded) {
+            c.folded = false;
+            if let Some(e) = c.said.first() {
+                terminal.fold(e.block, e.block, false);
+            }
+        }
+    }
+
+    /// Put each step where it belongs in session `here`'s terminal: the
+    /// newest on the prompt line while that is free and the keys mean it,
+    /// any other under its answer, and one that ran here nowhere, since
+    /// its own line stands there. The question being typed keeps to the
+    /// prompt too.
+    pub fn settle(&mut self, here: SessionId, live: bool, terminal: &mut Terminal) {
+        let prompt = terminal.prompt();
+        // Keys typed ahead are the shell's, and so is what comes next.
+        if prompt == Prompt::Typed && self.waiting().is_some() {
+            self.held = false;
+        }
+        let free = live && prompt == Prompt::Empty;
+        let waiting = self.waiting().filter(|_| free);
+        let mut veiled = false;
+        for e in self.chats.iter_mut().flat_map(|c| &mut c.said) {
+            let under = e.block;
+            let Some(step) = e.step_mut() else { continue };
+            if step.place.is_some_and(|p| p.on == here) {
+                step.waits = false;
+                if terminal.has_block(step.block) {
+                    terminal.remove_block(step.block);
+                }
+                continue;
+            }
+            // The prompt says whose command it is: not another host's.
+            let waits = waiting == Some(under) && step.command.host.is_none();
+            if waits {
+                veiled = true;
+                if !step.waits || !terminal.stands_on_prompt(step.block) {
+                    terminal.place_on_prompt(step.block);
+                }
+            } else if step.waits || !terminal.has_block(step.block) {
+                terminal.place_under(step.block, under);
+            }
+            step.waits = waits;
+        }
+        if let Some(a) = self.ask.as_ref().filter(|a| a.at_prompt) {
+            veiled = true;
+            if free && !terminal.stands_on_prompt(a.block) {
+                terminal.place_on_prompt(a.block);
+            }
+        }
+        terminal.veil_prompt(veiled);
+    }
+
     /// Forget exchanges whose place in the terminal is gone. What was said
     /// stays in the conversation.
     pub fn forget(&mut self, has: impl Fn(BlockId) -> bool) {
-        self.said.retain(|e| e.work().is_some() || has(e.block));
+        for c in &mut self.chats {
+            c.said.retain(|e| e.work().is_some() || has(e.block));
+        }
+        let last = self.chats.len().saturating_sub(1);
+        let mut i = 0;
+        self.chats.retain(|c| {
+            i += 1;
+            !c.said.is_empty() || i - 1 == last
+        });
     }
 }
 
@@ -990,17 +1077,36 @@ mod tests {
         }
     }
 
-    fn done(text: &str, lines: &[&str]) -> Event {
+    fn done(text: &str, line: Option<&str>) -> Event {
         Event::Done(Answer {
             text: text.into(),
-            commands: lines.iter().map(|l| command(l)).collect(),
+            command: line.map(command),
         })
     }
+
+    /// The block an answer's step is offered in.
+    const STEP: BlockId = 70;
+    const HERE: SessionId = 1;
 
     /// "why?" is out, as `block` and request `run`.
     fn says(t: &mut Talk, block: BlockId, run: u64) {
         let asks = Question::new(TaskKind::Ask, "why?", HostFacts::default());
-        assert!(t.say(block, "why?".into(), asks, [].iter(), usize::MAX));
+        let line = Asked {
+            words: "why?".into(),
+            prompt: None,
+        };
+        assert!(t.say(block, Some(line), asks, [].iter(), usize::MAX));
+        out(t, block, run);
+    }
+
+    /// What follows the last command is out.
+    fn goes_on(t: &mut Talk, block: BlockId, run: u64) {
+        let asks = Question::new(TaskKind::Next, "", HostFacts::default());
+        assert!(t.say(block, None, asks, [].iter(), usize::MAX));
+        out(t, block, run);
+    }
+
+    fn out(t: &mut Talk, block: BlockId, run: u64) {
         let e = t.exchange_mut(block).expect("it");
         e.start(work(run), "On this Mac".into());
     }
@@ -1012,9 +1118,9 @@ mod tests {
         t
     }
 
-    fn answered(lines: &[&str]) -> Talk {
+    fn answered(line: Option<&str>) -> Talk {
         let mut t = asked();
-        assert!(t.on_event(1, done("So.", lines)).is_some());
+        assert!(t.on_event(1, done("So.", line), STEP).is_some());
         t
     }
 
@@ -1022,24 +1128,30 @@ mod tests {
         ran_with(number, command, "out\r\n", exit)
     }
 
-    fn states(t: &Talk) -> Vec<&StepState> {
-        t.opened()
-            .expect("open")
-            .steps()
-            .iter()
-            .map(|s| &s.state)
-            .collect()
+    fn state(t: &Talk) -> &StepState {
+        &t.newest().and_then(Exchange::step).expect("a step").state
     }
 
-    fn running(t: &mut Talk, step: usize, all: bool) {
+    fn running(t: &mut Talk) {
         t.run = Some(Run {
             block: 7,
-            step,
-            on: 1,
-            all,
+            on: HERE,
             since: Some(Instant::now()),
         });
         t.set_run(StepState::Running);
+        let step = t.exchange_mut(7).and_then(Exchange::step_mut);
+        step.expect("a step").place = Some(Place {
+            on: HERE,
+            mark: 71,
+            end: None,
+        });
+    }
+
+    fn ended(how: &str, well: Option<bool>) -> StepState {
+        StepState::Ended {
+            how: how.into(),
+            well,
+        }
     }
 
     #[test]
@@ -1053,25 +1165,29 @@ mod tests {
     #[test]
     fn pieces_of_an_earlier_request_are_ignored() {
         let mut t = asked();
-        assert!(t.on_event(9, done("late", &[])).is_none());
+        assert!(t.on_event(9, done("late", None), STEP).is_none());
         assert!(t.working());
-        assert!(matches!(t.on_event(1, done("now", &[])), Some((_, Ok(())))));
-        assert!(t.on_event(1, Event::Failed(AiError::Other)).is_none());
+        assert!(matches!(
+            t.on_event(1, done("now", None), STEP),
+            Some((7, _, Ok(())))
+        ));
+        assert!(t.on_event(1, Event::Failed(AiError::Other), STEP).is_none());
         assert!(!t.working());
     }
 
     #[test]
     fn stopping_keeps_what_came_and_gives_the_question_back_if_nothing_did() {
         let mut t = asked();
-        t.on_event(1, Event::Text("It means".into()));
+        t.on_event(1, Event::Text("It means".into()), STEP);
         let (_, gone) = t.stop(7).expect("stopped");
         assert!(gone.is_none());
-        assert!(matches!(&t.opened().expect("open").stage,
+        assert!(matches!(&t.newest().expect("it").stage,
             Stage::Answered { text, .. } if text == "It means"));
         let mut t = asked();
         let (_, gone) = t.stop(7).expect("stopped");
-        assert_eq!(gone.expect("its question").question, "why?");
-        assert!(t.open.is_none() && t.said.is_empty());
+        let question = gone.expect("its question").question;
+        assert_eq!(question.expect("a line").words, "why?");
+        assert!(t.chats.is_empty() && t.talk.is_empty());
     }
 
     #[test]
@@ -1088,70 +1204,49 @@ mod tests {
 
     #[test]
     fn the_run_key_never_answers_a_question() {
-        let mut t = answered(&["df -h", "rm -rf /srv"]);
-        assert_eq!(t.key_runs(), Some(KeyRuns::Step(7, 0)));
-        t.choose(true);
-        assert_eq!(t.key_runs(), Some(KeyRuns::Step(7, 1)));
-        t.exchange_mut(7)
-            .expect("it")
-            .step_mut(1)
-            .expect("step")
-            .state = StepState::Confirm("Run?".into());
+        let mut t = answered(Some("rm -rf /srv"));
+        assert_eq!(t.key_runs(), Some(KeyRuns::Step(7)));
+        let step = t.exchange_mut(7).and_then(Exchange::step_mut);
+        step.expect("step").state = StepState::Confirm("Run?".into());
         assert_eq!(t.key_runs(), None);
         assert!(t.unask());
-        assert_eq!(t.key_runs(), Some(KeyRuns::Step(7, 1)));
+        assert_eq!(t.key_runs(), Some(KeyRuns::Step(7)));
         assert!(!t.unask());
     }
 
     #[test]
     fn the_run_key_goes_to_the_newest_thing() {
-        let mut t = answered(&["df -h"]);
+        let mut t = answered(Some("df -h"));
         t.hint = Some(Hint {
             block: 8,
-            failed: Some(ran(3, "nope", 127)),
+            offers: Offer::Fix(ran(3, "nope", 127)),
         });
         assert_eq!(t.key_runs(), Some(KeyRuns::FixHint));
         t.hint = None;
-        running(&mut t, 0, false);
+        running(&mut t);
         assert_eq!(t.key_runs(), None, "one at a time");
         t.ended(Some(&ran(1, "df -h", 1)));
-        assert_eq!(t.key_runs(), Some(KeyRuns::FixStep(7, 0)));
+        assert_eq!(t.key_runs(), None, "it ran");
     }
 
+    /// T12 and T13: what a command printed is read, unless the person
+    /// stopped it or went on to something else.
     #[test]
-    fn all_run_in_turn_and_stop_at_the_first_that_fails() {
-        let mut t = answered(&["uptime", "df -h", "free"]);
-        assert!(t.opened().expect("open").can_run_all());
-        running(&mut t, 0, true);
-        t.ended(Some(&ran(1, "uptime", 0)));
-        assert_eq!(t.run.map(|r| (r.step, r.since)), Some((1, None)));
-        assert_eq!(states(&t)[1], &StepState::Waiting);
-        running(&mut t, 1, true);
-        t.ended(Some(&ran(2, "df -h", 1)));
-        assert!(t.run.is_none());
-        assert!(matches!(states(&t)[1], StepState::Failed { said, .. } if said == "Exit 1"));
-        assert_eq!(states(&t)[2], &StepState::NotRun);
-    }
-
-    #[test]
-    fn escape_lets_the_running_step_end_and_runs_no_more() {
-        let mut t = answered(&["uptime", "df -h", "free"]);
-        running(&mut t, 0, true);
-        assert!(t.run_no_more());
-        assert_eq!(states(&t)[0], &StepState::Running);
-        assert_eq!(states(&t)[1], &StepState::NotRun);
-        t.ended(Some(&ran(1, "uptime", 0)));
-        assert!(t.run.is_none());
-        assert!(matches!(states(&t)[0], StepState::Ran(_)));
-        assert!(!t.run_no_more());
-    }
-
-    #[test]
-    fn all_run_only_when_none_changes_anything_and_there_are_several() {
-        let all = |l: &[&str]| answered(l).opened().expect("open").can_run_all();
-        assert!(!all(&["df -h"]));
-        assert!(!all(&["df -h", "systemctl restart nginx"]));
-        assert!(all(&["df -h", "uptime"]));
+    fn what_a_step_printed_is_read_and_not_when_it_was_stopped() {
+        let ends = |before: fn(&mut Talk), exit: i32| {
+            let mut t = answered(Some("df -h"));
+            running(&mut t);
+            before(&mut t);
+            t.ended(Some(&ran(1, "df -h", exit)))
+        };
+        assert!(ends(|_| {}, 0));
+        assert!(ends(|_| {}, 1), "a failure is read too");
+        assert!(!ends(|_| {}, 130) && !ends(|_| {}, 148));
+        assert!(!ends(|t| t.begin_anew([].iter()), 0), "another was begun");
+        assert!(!ends(|t| says(t, 9, 2), 0), "another question is out");
+        assert!(!ends(|t| t.ask = Some(Ask::new(9, false, None, None)), 0));
+        let mut t = answered(Some("df -h"));
+        assert!(!t.ended(Some(&ran(1, "ls", 0))), "not a step's");
     }
 
     #[test]
@@ -1159,48 +1254,47 @@ mod tests {
         let mut quiet = ran(1, "ls", 0);
         quiet.exit = None;
         let took = Duration::from_millis(1200);
-        assert_eq!(outcome(Some(&quiet), took), StepState::Ran("Ran".into()));
+        assert_eq!(outcome(Some(&quiet), took), ended("Ran", None));
         assert_eq!(
             outcome(Some(&ran(1, "ls", 0)), took),
-            StepState::Ran("Done in 1.2 s".into())
+            ended("Done in 1.2 s", Some(true))
         );
         quiet.failed = Some("Permission denied".into());
-        assert!(matches!(outcome(Some(&quiet), took),
-            StepState::Failed { said, .. } if said == "Permission denied"));
+        assert_eq!(
+            outcome(Some(&quiet), took),
+            ended("Permission denied", Some(false))
+        );
         assert_eq!(
             outcome(Some(&ran(1, "ls", 130)), took),
-            StepState::Ran("Stopped".into())
+            ended("Stopped", None)
         );
     }
 
     #[test]
     fn a_session_that_ends_takes_its_command_with_it() {
-        let mut t = answered(&["uptime", "df -h"]);
-        running(&mut t, 0, true);
+        let mut t = answered(Some("uptime"));
+        running(&mut t);
         t.run_lost();
-        assert!(matches!(states(&t)[0], StepState::Failed { ran: None, .. }));
-        assert_eq!(states(&t)[1], &StepState::NotRun);
+        assert_eq!(state(&t), &ended("The session ended", Some(false)));
         // One that only waited can be tried again.
-        let mut t = answered(&["uptime"]);
+        let mut t = answered(Some("uptime"));
         t.run = Some(Run {
             block: 7,
-            step: 0,
-            on: 1,
-            all: false,
+            on: HERE,
             since: None,
         });
         t.set_run(StepState::Waiting);
         t.run_lost();
-        assert_eq!(states(&t)[0], &StepState::Ready);
+        assert_eq!(state(&t), &StepState::Ready);
     }
 
     fn shown(t: &Talk) -> String {
-        tero_ai::prompt::shown(&t.opened().expect("open").task)
+        tero_ai::prompt::shown(&t.newest().expect("it").task)
     }
 
     #[test]
     fn the_conversation_holds_what_was_answered_and_not_what_was_taken_back() {
-        let mut t = answered(&["df -h"]);
+        let mut t = answered(Some("df -h"));
         says(&mut t, 8, 2);
         assert!(shown(&t).contains("So.") && shown(&t).contains("df -h"));
         // Stopped before a word came: it never was asked.
@@ -1208,7 +1302,7 @@ mod tests {
         says(&mut t, 9, 3);
         assert_eq!(shown(&t).matches("why?").count(), 2);
         // Stopped halfway: what came was said.
-        t.on_event(3, Event::Text("Half of".into()));
+        t.on_event(3, Event::Text("Half of".into()), STEP);
         t.stop(9).expect("stopped");
         says(&mut t, 10, 4);
         assert!(shown(&t).contains("Half of"));
@@ -1217,7 +1311,7 @@ mod tests {
     #[test]
     fn asked_again_it_stands_after_what_ran_since() {
         let mut t = asked();
-        t.on_event(1, Event::Failed(AiError::Offline));
+        t.on_event(1, Event::Failed(AiError::Offline), STEP);
         t.again(7, [ran(1, "ping x", 0)].iter(), usize::MAX)
             .expect("again");
         let shown = shown(&t);
@@ -1226,29 +1320,118 @@ mod tests {
     }
 
     #[test]
-    fn the_chips_say_what_goes_and_taking_one_off_leaves_it_out() {
-        let labels = |chips: &[Chip]| chips.iter().map(|c| c.label.clone()).collect::<Vec<_>>();
-        let sight = |commands, answers| Sight {
-            commands,
-            answers,
-            ..Sight::default()
+    fn a_step_that_follows_is_asked_again_without_a_question() {
+        let mut t = answered(Some("df -h"));
+        goes_on(&mut t, 8, 2);
+        t.on_event(2, Event::Failed(AiError::Offline), STEP);
+        t.again(8, [ran(1, "ping x", 0)].iter(), usize::MAX)
+            .expect("again");
+        let shown = shown(&t);
+        assert_eq!(shown.matches("why?").count(), 1);
+        assert!(shown.contains("ping x"));
+    }
+
+    const PROMPT: &str = "\x1b]133;A\x07web$ \x1b]133;B\x07";
+
+    fn terminal() -> Terminal {
+        let mut t = Terminal::new(60, 20, tero_term::Options::default());
+        t.watch(true);
+        t.feed(PROMPT.as_bytes());
+        t
+    }
+
+    /// A step stands on the prompt line only while that is free and the
+    /// keys mean it; its place is under its answer else.
+    #[test]
+    fn the_newest_step_waits_on_the_prompt_until_something_is_typed() {
+        let mut term = terminal();
+        let mut t = answered(Some("df -h"));
+        term.place_at_prompt(7);
+        let waits = |t: &Talk| {
+            let step = t.newest().and_then(Exchange::step);
+            step.expect("a step").waits
         };
-        let failed = ran(1, "systemctl restart x", 5);
-        let one = Chip::all(None, None, sight(1, 0), Some(&failed));
-        assert_eq!(labels(&one), ["systemctl restart x, exit 5"]);
-        let lines = Some("one\ntwo\n".to_owned());
-        let mut all = Chip::all(Some("~/app"), lines, sight(5, 1), Some(&failed));
-        assert_eq!(
-            labels(&all),
-            ["~/app", "2 lines selected", "5 commands, 1 answer"]
-        );
-        assert!(Chip::all(None, None, sight(0, 0), None).is_empty());
-        let q = Question::new(TaskKind::Ask, "why?", HostFacts::default());
-        let with = Chip::attach(&all, q.clone());
-        assert!(with.goes_on && with.folder.is_some() && with.lines.is_some());
-        all.truncate(1);
-        let with = Chip::attach(&all, q);
-        assert!(!with.goes_on && with.folder.is_some() && with.lines.is_none());
+        t.settle(HERE, true, &mut term);
+        assert!(waits(&t) && term.stands_on_prompt(STEP));
+        t.settle(HERE, false, &mut term);
+        assert!(!waits(&t), "a session that ended has no prompt");
+        t.settle(HERE, true, &mut term);
+        assert!(waits(&t));
+        // Typed ahead: the keys are the shell's, and stay so.
+        term.feed(b"ls");
+        t.settle(HERE, true, &mut term);
+        assert!(!waits(&t) && !t.held && term.has_block(STEP));
+        term.feed(b"\x08 \x08\x08 \x08");
+        t.settle(HERE, true, &mut term);
+        assert!(!waits(&t), "set aside, it stays there");
+        assert_eq!(t.key_runs(), Some(KeyRuns::Step(7)), "and still runs");
+        // A question takes the prompt from it.
+        t.held = true;
+        term.place_on_prompt(9);
+        t.ask = Some(Ask::new(9, true, None, None));
+        t.settle(HERE, true, &mut term);
+        assert!(!waits(&t) && term.stands_on_prompt(9));
+        t.ask = None;
+        // Once it ran, its own line stands there instead.
+        running(&mut t);
+        t.settle(HERE, true, &mut term);
+        assert!(!term.has_block(STEP));
+    }
+
+    #[test]
+    fn another_hosts_step_never_stands_at_this_ones_prompt() {
+        let mut term = terminal();
+        let mut t = answered(Some("df -h"));
+        term.place_at_prompt(7);
+        let step = t.exchange_mut(7).and_then(Exchange::step_mut);
+        step.expect("a step").command.host = Some("db-1".into());
+        t.settle(HERE, true, &mut term);
+        let step = t.newest().and_then(Exchange::step).expect("a step");
+        assert!(!step.waits && term.has_block(STEP));
+    }
+
+    #[test]
+    fn one_line_joins_a_conversation_and_ends_where_it_does() {
+        let to = |t: &Talk| t.rails(HERE).last().map(|r| (r.from, r.to));
+        let mut t = asked();
+        assert_eq!(to(&t), Some((7, Some(7))));
+        t.on_event(1, done("So.", Some("df -h")), STEP);
+        assert_eq!(to(&t), Some((7, Some(STEP))));
+        running(&mut t);
+        assert_eq!(to(&t), Some((7, None)), "it prints still");
+        t.set_end(72);
+        t.ended(Some(&ran(1, "df -h", 0)));
+        assert_eq!(to(&t), Some((7, Some(72))));
+        goes_on(&mut t, 8, 2);
+        t.on_event(2, done("Fine.", None), STEP);
+        assert_eq!(to(&t), Some((7, Some(8))));
+        // A question being typed goes on from it; after a new start it
+        // doesn't.
+        t.ask = Some(Ask::new(9, true, None, None));
+        assert_eq!(to(&t), Some((7, Some(9))));
+        t.begin_anew([].iter());
+        assert_eq!(to(&t), Some((7, Some(8))));
+        t.ask = None;
+        says(&mut t, 10, 3);
+        assert_eq!(t.rails(HERE).len(), 2);
+        assert_eq!(to(&t), Some((10, Some(10))));
+        assert!(!shown(&t).contains("So."), "and knows nothing of it");
+    }
+
+    #[test]
+    fn a_conversation_folds_to_its_first_line_but_not_at_work() {
+        let mut t = asked();
+        assert_eq!(t.fold(7, HERE), None, "it is answering");
+        t.on_event(1, done("So.", Some("df -h")), STEP);
+        assert_eq!(t.fold(8, HERE), None, "there is none there");
+        assert_eq!(t.fold(7, HERE), Some((7, STEP, true)));
+        assert!(t.rails(HERE).is_empty());
+        assert_eq!(t.turns(), [7]);
+        assert_eq!(t.fold(7, HERE), Some((7, STEP, false)));
+        t.fold(7, HERE);
+        goes_on(&mut t, 8, 2);
+        assert!(!t.chats[0].folded, "what comes is seen");
+        assert_eq!(t.turns(), [7, 8]);
     }
 
     #[test]
@@ -1257,7 +1440,7 @@ mod tests {
         for q in ["one", "two", "one"] {
             t.remember(q);
         }
-        t.ask = Some(Ask::new(1, true, String::new(), vec![]));
+        t.ask = Some(Ask::new(1, true, None, None));
         let at = |t: &mut Talk, up: bool| {
             t.recall(up);
             t.ask.as_ref().expect("ask").text()
@@ -1292,30 +1475,34 @@ mod tests {
         let mut t = Talk::default();
         let r = ran_with(1, "deploy --token=abcdefgh1234", "denied", 5);
         let asks = Question::new(TaskKind::Ask, "why?", HostFacts::default());
-        assert!(t.say(1, "why?".into(), asks, [r].iter(), usize::MAX));
-        let p = Preview::of(&t.opened().expect("open").task, "Anthropic");
+        assert!(t.say(1, None, asks, [r].iter(), usize::MAX));
+        let p = Preview::of(&t.newest().expect("it").task, "Anthropic");
         assert_eq!(p.to, "Sends this to Anthropic");
         assert!(p.text.contains("deploy --token=‹secret›"), "{}", p.text);
-        assert!(p.text.contains("denied") && p.text.contains("why?"));
+        assert!(p.text.contains("denied"));
         assert!(p.counts.ends_with("· 1 secret masked"), "{}", p.counts);
     }
 
     #[test]
-    fn a_closed_answer_says_what_came_of_it() {
-        let mut t = answered(&["sudo systemctl restart nginx"]);
-        let came = |t: &Talk| t.opened().expect("open").came_to();
-        assert_eq!(came(&t), "1 command, not run");
-        running(&mut t, 0, false);
+    fn a_folded_conversation_says_what_came_of_it() {
+        let came = |t: &Talk| t.chats[0].came_to();
+        assert_eq!(came(&asked()), "Answering");
+        assert_eq!(came(&answered(None)), "Answered");
+        let mut t = answered(Some("sudo systemctl restart nginx"));
+        assert_eq!(came(&t), "Its command was not run");
+        running(&mut t);
         t.ended(Some(&ran(1, "x", 5)));
-        assert_eq!(came(&t), "sudo systemctl restart nginx, exit 5");
-        assert_eq!(came(&answered(&[])), "Answered");
+        assert_eq!(came(&t), "1 command, the last exit 5");
+        goes_on(&mut t, 8, 2);
+        t.on_event(2, done("It is fixed.", None), STEP);
+        assert_eq!(came(&t), "1 command");
     }
 
     #[test]
     fn an_answer_is_remembered_after_its_place_is_gone() {
-        let mut t = answered(&["df -h"]);
+        let mut t = answered(Some("df -h"));
         t.forget(|_| false);
-        assert!(t.said.is_empty());
+        assert!(t.newest().is_none());
         says(&mut t, 8, 2);
         assert!(shown(&t).contains("df -h"));
     }

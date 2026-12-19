@@ -1322,7 +1322,7 @@ fn a_shortcut_in_a_field_is_not_typed_into_it() {
 // ---- AI ------------------------------------------------------------------
 
 use super::{AiMessage, OnAnswer, OnQuestion};
-use crate::assist::{Exchange, Stage, StepState, Talk, Use};
+use crate::assist::{Exchange, Offer, Stage, StepState, Talk, Use};
 use iced::widget::text_editor::{Action as Edit, Edit as Typed};
 use tero_ai::provider::fake::Fake;
 use tero_ai::{Answer, Availability, Event as AiEvent, TaskKind};
@@ -1386,18 +1386,18 @@ impl Fixture {
     }
 
     fn on_answer(&mut self, s: SessionId, on: OnAnswer) {
-        let block = self.talk(s).open.expect("an open answer");
+        let block = self.answer(s).block;
         self.send(vec![Message::Ai(AiMessage::Answer(s, block, on))]);
     }
 
-    fn run(&mut self, s: SessionId, step: usize) {
-        let block = self.talk(s).open.expect("an open answer");
-        self.send(vec![Message::Ai(AiMessage::Run(s, block, step))]);
+    fn run(&mut self, s: SessionId) {
+        let block = self.answer(s).block;
+        self.send(vec![Message::Ai(AiMessage::Run(s, block))]);
     }
 
     /// The model brings `event` for the request out on `s`.
     fn model_says(&mut self, s: SessionId, event: AiEvent) {
-        let run = self.open(s).work().expect("a request").run;
+        let run = self.answer(s).work().expect("a request").run;
         self.send(vec![Message::Ai(AiMessage::Reply(
             s,
             run,
@@ -1414,13 +1414,19 @@ impl Fixture {
         &self.session(s).ai
     }
 
-    /// The open answer.
-    fn open(&self, s: SessionId) -> &Exchange {
-        self.talk(s).opened().expect("an open answer")
+    /// The newest answer.
+    fn answer(&self, s: SessionId) -> &Exchange {
+        self.talk(s).newest().expect("an answer")
     }
 
-    fn step(&self, s: SessionId, i: usize) -> &StepState {
-        &self.open(s).steps()[i].state
+    /// Where the newest answer's step stands.
+    fn step(&self, s: SessionId) -> &StepState {
+        &self.answer(s).step().expect("a step").state
+    }
+
+    /// What the model is sent for the newest answer.
+    fn sent_for(&self, s: SessionId) -> String {
+        tero_ai::prompt::shown(&self.answer(s).task)
     }
 
     /// What is sent to `s`'s shell from now on.
@@ -1446,15 +1452,27 @@ impl Sent {
     }
 }
 
-fn suggests(lines: &[&str]) -> AiEvent {
-    let command = |l: &&str| tero_ai::Command {
-        line: (*l).into(),
-        host: None,
-        danger: tero_ai::danger::classify(l),
-    };
+/// An answer that gives `line` as its step, for `host`.
+fn suggests_on(host: Option<&str>, line: &str) -> AiEvent {
     AiEvent::Done(Answer {
         text: "Try this.".into(),
-        commands: lines.iter().map(command).collect(),
+        command: Some(tero_ai::Command {
+            line: line.into(),
+            host: host.map(Into::into),
+            danger: tero_ai::danger::classify(line),
+        }),
+    })
+}
+
+fn suggests(line: &str) -> AiEvent {
+    suggests_on(None, line)
+}
+
+/// An answer that gives no step.
+fn says(text: &str) -> AiEvent {
+    AiEvent::Done(Answer {
+        text: text.into(),
+        command: None,
     })
 }
 
@@ -1564,16 +1582,19 @@ fn only_run_runs_a_command_and_only_in_its_session() {
     f.send(vec![Message::ToggleBroadcast]);
     let (mut here, mut there) = (f.listen(s), f.listen(other));
     f.ask(s, "disk space");
-    f.model_says(s, suggests(&["df -h"]));
+    f.model_says(s, suggests("df -h"));
     assert_eq!(here.typed(), "", "an answer types nothing");
-    f.run(s, 0);
+    f.run(s);
     assert_eq!(here.typed(), "df -h\r");
     assert_eq!(there.typed(), "", "a broadcast doesn't carry it");
-    assert_eq!(f.step(s, 0), &StepState::Running);
-    f.run(s, 0);
+    assert_eq!(f.step(s), &StepState::Running);
+    f.run(s);
     assert_eq!(here.typed(), "", "not twice");
     f.runs(s, "df -h", "78G\r\n", 0);
-    assert!(matches!(f.step(s, 0), StepState::Ran(w) if w.starts_with("Done in")));
+    // What it printed is read by itself, and the model says what follows.
+    assert!(f.answer(s).question.is_none() && f.talk(s).working());
+    f.model_says(s, says("It is half full."));
+    assert_eq!(here.typed(), "");
     // Return at the prompt afterwards is the person's own.
     f.send(vec![Message::ToggleBroadcast]);
     assert_eq!(press(&mut f, &mut scene, ENTER, plain()), Some(s));
@@ -1593,11 +1614,9 @@ fn the_run_key_runs_what_is_offered() {
         assert_eq!(sent.typed(), "", "nothing is offered");
     }
     f.ask(s, "disk space");
-    f.model_says(s, suggests(&["df -h", "uptime"]));
-    press(&mut f, &mut scene, Key::Named(Named::Tab), plain());
-    sent.typed();
+    f.model_says(s, suggests("df -h"));
     press(&mut f, &mut scene, ENTER, run);
-    assert_eq!(sent.typed(), "uptime\r", "Tab chose the second");
+    assert_eq!(sent.typed(), "df -h\r");
 }
 
 #[test]
@@ -1605,18 +1624,19 @@ fn what_cannot_be_undone_asks_and_keys_never_answer_it() {
     let (mut f, s) = with_ai("ai-danger");
     let mut sent = f.listen(s);
     f.ask(s, "free space");
-    f.model_says(s, suggests(&["rm -rf /srv"]));
-    f.run(s, 0);
+    f.model_says(s, suggests("rm -rf /srv"));
+    f.run(s);
     f.send(vec![Message::Ai(AiMessage::RunKey)]);
     f.send(vec![Message::Ai(AiMessage::RunKey)]);
-    assert!(matches!(f.step(s, 0), StepState::Confirm(w) if w.starts_with("Run on web?")));
+    assert!(matches!(f.step(s), StepState::Confirm(w) if w.starts_with("Run on web?")));
     assert_eq!(sent.typed(), "");
-    // Esc takes it back and leaves the answer open.
+    // Esc takes it back and leaves the step where it was.
     f.key(ESC, plain());
-    assert_eq!(f.step(s, 0), &StepState::Ready);
-    f.run(s, 0);
-    let block = f.talk(s).open.expect("open");
-    f.send(vec![Message::Ai(AiMessage::RunAnyway(s, block, 0))]);
+    assert!(f.answer(s).step().is_some_and(|s| s.waits));
+    assert_eq!(f.step(s), &StepState::Ready);
+    f.run(s);
+    let block = f.answer(s).block;
+    f.send(vec![Message::Ai(AiMessage::RunAnyway(s, block))]);
     assert_eq!(sent.typed(), "rm -rf /srv\r");
 }
 
@@ -1627,7 +1647,7 @@ fn text_dragged_over_in_an_answer_is_what_copy_takes() {
     };
     let (mut f, s) = with_ai("ai-pick");
     f.ask(s, "free space");
-    f.model_says(s, suggests(&["df -h"]));
+    f.model_says(s, suggests("df -h"));
     let mut scene = canvas.scene(WINDOW);
     // Laid out twice: the block's height is known after the first.
     f.pointer(
@@ -1637,8 +1657,11 @@ fn text_dragged_over_in_an_answer_is_what_copy_takes() {
         },
         Point::ORIGIN,
     );
+    // From the bottom up: a press on the question above the answer folds
+    // the conversation.
     let start = (0..120)
-        .map(|y| Point::new(90.0, y as f32 * 6.0))
+        .rev()
+        .map(|y| Point::new(36.0, y as f32 * 6.0))
         .find(|p| {
             f.drag(&mut scene, *p, *p + iced::Vector::new(300.0, 0.0));
             f.talk(s).picked().is_some()
@@ -1657,14 +1680,10 @@ fn a_production_host_asks_before_every_command() {
     f.app.safe.hosts[0].group = Some("Production".into());
     let mut sent = f.listen(s);
     f.ask(s, "disk space");
-    f.model_says(s, suggests(&["df -h"]));
-    f.run(s, 0);
-    assert!(matches!(f.step(s, 0), StepState::Confirm(_)));
-    f.ask(s, "is it up?");
-    f.model_says(s, suggests(&["df -h", "uptime"]));
-    let block = f.talk(s).open.expect("open");
-    f.send(vec![Message::Ai(AiMessage::RunAll(s, block))]);
-    assert_eq!(sent.typed(), "", "nor do they run in turn");
+    f.model_says(s, suggests("df -h"));
+    f.run(s);
+    assert!(matches!(f.step(s), StepState::Confirm(_)));
+    assert_eq!(sent.typed(), "");
 }
 
 #[test]
@@ -1672,35 +1691,190 @@ fn nothing_runs_into_a_program_or_what_is_typed() {
     let (mut f, s) = with_ai("ai-busy");
     let mut sent = f.listen(s);
     f.ask(s, "disk space");
-    f.model_says(s, suggests(&["df -h"]));
+    f.model_says(s, suggests("df -h"));
     f.prints(s, "half a comm");
-    f.run(s, 0);
+    f.run(s);
     f.prints(s, "\x1b[?1049h");
-    f.run(s, 0);
+    f.run(s);
     f.prints(s, "\x1b[?1049l");
     f.prints(s, "\r\n\x1b]133;C\x07");
-    f.run(s, 0);
+    f.run(s);
     assert_eq!(sent.typed(), "");
-    assert_eq!(f.step(s, 0), &StepState::Ready);
+    assert_eq!(f.step(s), &StepState::Ready);
+}
+
+/// T11 to T14: each step is run by a press, read by itself, and followed
+/// by the next, until an answer gives none.
+#[test]
+fn a_problem_is_worked_on_step_by_step_until_it_is_solved() {
+    let (mut f, s) = with_ai("ai-loop");
+    let mut sent = f.listen(s);
+    f.ask(s, "why is the site down?");
+    f.model_says(s, suggests("systemctl status api"));
+    f.run(s);
+    assert_eq!(sent.typed(), "systemctl status api\r");
+    f.runs(s, "systemctl status api", "failed, code 1\r\n", 3);
+    assert!(f.talk(s).hint.is_none(), "it is being looked into already");
+    assert_eq!(f.answer(s).task.kind, TaskKind::Next);
+    let shown = f.sent_for(s);
+    assert!(shown.contains("why is the site down?") && shown.contains("failed, code 1"));
+    assert_eq!(sent.typed(), "", "nothing runs by itself");
+    f.model_says(s, suggests("journalctl -u api"));
+    assert!(f.answer(s).step().is_some_and(|s| s.waits));
+    f.run(s);
+    f.runs(s, "journalctl -u api", "port in use\r\n", 0);
+    f.model_says(s, says("Port 8080 is taken."));
+    // It rests now: one's own command sends nothing.
+    f.runs(s, "uptime", "up 3 days\r\n", 0);
+    assert!(!f.talk(s).working());
+    assert_eq!(f.talk(s).chats.len(), 1);
+    assert_eq!(f.talk(s).chats[0].said.len(), 3);
+    // Nor is one stopped by hand read.
+    f.ask(s, "watch it");
+    f.model_says(s, suggests("ping web"));
+    f.run(s);
+    f.runs(s, "ping web", "^C", 130);
+    assert!(!f.talk(s).working());
 }
 
 #[test]
-fn all_steps_run_in_turn_and_stop_at_a_failure() {
-    let (mut f, s) = with_ai("ai-all");
-    let mut sent = f.listen(s);
-    f.ask(s, "is it up?");
-    f.model_says(s, suggests(&["uptime", "df -h", "free -h"]));
-    let block = f.talk(s).open.expect("open");
-    f.send(vec![Message::Ai(AiMessage::RunAll(s, block))]);
-    assert_eq!(sent.typed(), "uptime\r");
-    f.prints(s, "uptime\r\n\x1b]133;C\x07up 3 days\r\n\x1b]133;D;0\x07");
-    f.prints(s, PROMPT);
-    assert_eq!(sent.typed(), "df -h\r", "the prompt is back: the next");
-    f.runs(s, "df -h", "df: no\r\n", 1);
-    assert_eq!(sent.typed(), "");
-    assert!(matches!(f.step(s, 1), StepState::Failed { .. }));
-    assert_eq!(f.step(s, 2), &StepState::NotRun);
-    assert!(f.talk(s).hint.is_none(), "the answer itself says it failed");
+fn a_cloud_model_is_shown_a_steps_output_once_before_it_goes() {
+    let (mut f, s) = with_cloud("ai-loop-cloud");
+    let _sent = f.listen(s);
+    f.ask(s, "why?");
+    f.on_answer(s, OnAnswer::Send);
+    f.model_says(s, suggests("df -h"));
+    f.run(s);
+    f.runs(s, "df -h", "78G\r\n", 0);
+    assert!(f.answer(s).previewing(), "output is a new kind of text");
+    f.on_answer(s, OnAnswer::Send);
+    f.model_says(s, suggests("df -i"));
+    f.run(s);
+    f.runs(s, "df -i", "9%\r\n", 0);
+    assert!(f.answer(s).work().is_some(), "agreed to once");
+}
+
+#[test]
+fn a_new_conversation_sends_nothing_of_the_last_and_stops_it() {
+    let Some(mut canvas) = Canvas::new() else {
+        return;
+    };
+    let mut scene = canvas.scene(WINDOW);
+    let (mut f, s) = with_ai("ai-anew");
+    f.runs(s, "cat plan", "old plan\r\n", 0);
+    f.ask(s, "first?");
+    press(
+        &mut f,
+        &mut scene,
+        Key::Character("i".into()),
+        held("New conversation with AI"),
+    );
+    assert!(f.talk(s).asking() && !f.talk(s).working());
+    f.types_question(s, "second?");
+    f.on_question(s, OnQuestion::Ask);
+    let shown = f.sent_for(s);
+    assert!(shown.contains("second?"));
+    assert!(
+        !shown.contains("first?") && !shown.contains("old plan"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn what_ai_sees_is_listed_and_can_be_taken_out() {
+    let (mut f, s) = with_ai("ai-sees");
+    f.runs(s, "cat plan", "old plan\r\n", 0);
+    f.send(vec![Message::Ai(AiMessage::AskHere(s))]);
+    f.on_question(s, OnQuestion::List);
+    let all = f.talk(s).talk.entries(usize::MAX);
+    assert_eq!(all.len(), 1);
+    f.on_question(s, OnQuestion::TakeOut(all[0].id));
+    f.types_question(s, "why?");
+    f.on_question(s, OnQuestion::Ask);
+    assert!(!f.sent_for(s).contains("old plan"));
+}
+
+/// T9 and T10: the last conversation on a host is offered at the first
+/// prompt of the next session there, and sends nothing until a question.
+#[test]
+fn the_last_conversation_on_a_host_goes_on_in_the_next_session() {
+    let (mut f, s) = with_ai("ai-kept");
+    let _sent = f.listen(s);
+    f.ask(s, "why is it down?");
+    f.model_says(s, suggests("df -h"));
+    f.run(s);
+    f.runs(s, "df -h", "78G full\r\n", 0);
+    f.model_says(s, says("The disk is full."));
+    let host = f.session(s).host.expect("host");
+    assert!(f.app.safe.talk(host, tero_core::history::now()).is_some());
+
+    let next = live_on(&mut f, host);
+    f.prints(next, PROMPT);
+    let hint = f.talk(next).hint.as_ref().expect("an offer");
+    assert!(matches!(&hint.offers, Offer::GoOn { what, .. } if what == "why is it down?"));
+    f.send(vec![Message::Ai(AiMessage::GoOn(next))]);
+    assert!(f.talk(next).asking() && !f.talk(next).working());
+    f.types_question(next, "and now?");
+    f.on_question(next, OnQuestion::Ask);
+    let shown = f.sent_for(next);
+    assert!(shown.contains("why is it down?") && shown.contains("78G full"));
+
+    // Not taken, it goes with the first command and isn't offered again.
+    let third = live_on(&mut f, host);
+    f.prints(third, PROMPT);
+    assert!(f.talk(third).hint.is_some());
+    f.runs(third, "ls", "a\r\n", 0);
+    assert!(f.talk(third).hint.is_none());
+    f.ask(third, "what is here?");
+    assert!(!f.sent_for(third).contains("78G full"));
+}
+
+#[test]
+fn what_was_kept_goes_with_the_setting_and_with_a_new_conversation() {
+    let kept = |f: &Fixture| f.app.safe.ai_talks.len();
+    let (mut f, s) = with_ai("ai-forget");
+    f.ask(s, "why?");
+    assert_eq!(kept(&f), 0, "nothing was answered yet");
+    f.model_says(s, says("Because."));
+    assert_eq!(kept(&f), 1);
+    f.send(vec![Message::Ai(AiMessage::Anew(s))]);
+    assert_eq!(kept(&f), 0);
+    f.types_question(s, "and?");
+    f.on_question(s, OnQuestion::Ask);
+    f.model_says(s, says("So."));
+    assert_eq!(kept(&f), 1);
+    f.send(vec![Message::Settings(
+        crate::screen::settings::Message::Remember(false),
+    )]);
+    assert_eq!(kept(&f), 0);
+    f.ask(s, "again?");
+    f.model_says(s, says("No."));
+    assert_eq!(kept(&f), 0);
+}
+
+#[test]
+fn a_press_on_the_question_folds_the_conversation_and_finding_opens_it() {
+    let Some(mut canvas) = Canvas::new() else {
+        return;
+    };
+    let mut scene = canvas.scene(WINDOW);
+    let (mut f, s) = with_ai("ai-fold");
+    f.ask(s, "why?");
+    f.model_says(s, suggests("df -h"));
+    let block = f.answer(s).block;
+    let fold = vec![Message::Ai(AiMessage::Answer(s, block, OnAnswer::Fold))];
+    f.send(fold.clone());
+    assert!(f.talk(s).chats[0].folded);
+    assert!(
+        !f.answer(s).step().expect("a step").waits,
+        "the prompt is free"
+    );
+    assert_eq!(press(&mut f, &mut scene, ESC, plain()), Some(s));
+    f.send(vec![Message::Session(
+        s,
+        crate::session::Message::Find(crate::session::Find::Open),
+    )]);
+    assert!(!f.talk(s).chats[0].folded);
 }
 
 #[test]
@@ -1708,8 +1882,8 @@ fn edit_types_the_command_without_running_it() {
     let (mut f, s) = with_ai("ai-edit");
     let mut sent = f.listen(s);
     f.ask(s, "disk space");
-    f.model_says(s, suggests(&["df -h\r"]));
-    f.on_answer(s, OnAnswer::Edit(0));
+    f.model_says(s, suggests("df -h\r"));
+    f.on_answer(s, OnAnswer::Edit);
     assert_eq!(sent.typed(), "df -h");
 }
 
@@ -1722,10 +1896,10 @@ fn a_failed_command_offers_a_fix_and_the_request_is_noted_without_its_text() {
     assert!(f.talk(s).hint.is_some());
     f.send(vec![Message::Ai(AiMessage::RunKey)]);
     assert!(f.talk(s).hint.is_none(), "the answer took its place");
-    assert_eq!(f.open(s).task.kind, TaskKind::Fix);
-    let shown = tero_ai::prompt::shown(&f.open(s).task);
+    assert_eq!(f.answer(s).task.kind, TaskKind::Fix);
+    let shown = tero_ai::prompt::shown(&f.answer(s).task);
     assert!(shown.contains("ls nope") && shown.contains("No such file"));
-    f.model_says(s, suggests(&["ls"]));
+    f.model_says(s, suggests("ls"));
     let noted = &f.app.safe.ai_requests;
     assert_eq!(noted.len(), 1);
     let text = format!("{noted:?}");
@@ -1760,11 +1934,11 @@ fn escape_stops_the_model_and_gives_the_question_back() {
         f.app.safe.ai_requests[0].outcome,
         tero_ai::audit::Outcome::Cancelled
     );
-    // With an answer Esc closes it, and then Esc is the shell's.
+    // With an answer Esc sets its step aside, and then is the shell's.
     f.on_question(s, OnQuestion::Ask);
-    f.model_says(s, suggests(&["df -h"]));
+    f.model_says(s, suggests("df -h"));
     assert_eq!(press(&mut f, &mut scene, ESC, plain()), None);
-    assert!(f.talk(s).open.is_none() && f.talk(s).said.len() == 1);
+    assert!(!f.answer(s).step().expect("a step").waits);
     assert_eq!(press(&mut f, &mut scene, ESC, plain()), Some(s));
 }
 
@@ -1776,12 +1950,13 @@ fn once_something_is_typed_the_keys_are_the_shells() {
     let mut scene = canvas.scene(WINDOW);
     let (mut f, s) = with_ai("ai-held");
     f.ask(s, "disk space");
-    f.model_says(s, suggests(&["df -h", "uptime"]));
+    f.model_says(s, suggests("df -h"));
     press(&mut f, &mut scene, Key::Character("l".into()), plain());
-    let tab = Key::Named(Named::Tab);
-    assert_eq!(press(&mut f, &mut scene, tab, plain()), Some(s));
     assert_eq!(press(&mut f, &mut scene, ESC, plain()), Some(s));
-    assert!(f.talk(s).open.is_some(), "the answer stays to read");
+    assert!(
+        f.answer(s).step().is_some_and(|s| !s.waits),
+        "the answer stays to read, its step under it"
+    );
 }
 
 #[test]
@@ -1789,16 +1964,17 @@ fn a_follow_up_carries_all_that_happened_in_the_session() {
     let (mut f, s) = with_ai("ai-follow-up");
     f.runs(s, "df -h /", "/ 100%\r\n", 0);
     f.ask(s, "disk space");
-    f.model_says(s, suggests(&["du -sh"]));
+    f.model_says(s, suggests("du -sh"));
     let _ = f.listen(s);
-    f.run(s, 0);
+    f.run(s);
     f.runs(s, "du -sh", "78G full\r\n", 0);
+    f.model_says(s, says("It is full."));
     // More than the terminal itself remembers.
     for i in 0..9 {
         f.runs(s, &format!("ls {i}"), "a b\r\n", 0);
     }
     f.ask(s, "and now?");
-    let shown = tero_ai::prompt::shown(&f.open(s).task);
+    let shown = tero_ai::prompt::shown(&f.answer(s).task);
     let mut at = 0;
     for part in [
         "/ 100%",
@@ -1819,7 +1995,7 @@ fn a_follow_up_carries_all_that_happened_in_the_session() {
     let host = f.app.safe.hosts[0].id;
     let other = live_on(&mut f, host);
     f.ask(other, "and here?");
-    let shown = tero_ai::prompt::shown(&f.open(other).task);
+    let shown = tero_ai::prompt::shown(&f.answer(other).task);
     assert!(!shown.contains("78G") && shown.contains("and here?"));
 }
 
@@ -1833,27 +2009,18 @@ fn a_command_for_another_host_runs_there() {
 
     let (mut here, mut there) = (f.listen(s), f.listen(on));
     f.ask(s, "is db-1 up?");
-    assert_eq!(f.open(s).task.host.named, ["db-1"]);
-    f.model_says(
-        s,
-        AiEvent::Done(Answer {
-            text: "Look.".into(),
-            commands: vec![tero_ai::Command {
-                line: "uptime".into(),
-                host: Some("db-1".into()),
-                danger: tero_ai::danger::classify("uptime"),
-            }],
-        }),
-    );
-    f.run(s, 0);
+    assert_eq!(f.answer(s).task.host.named, ["db-1"]);
+    f.model_says(s, suggests_on(Some("db-1"), "uptime"));
+    f.run(s);
     assert_eq!(
         (here.typed(), there.typed()),
         ("".into(), "uptime\r".into())
     );
     f.runs(on, "uptime", "up 9 days\r\n", 0);
-    assert!(matches!(f.step(s, 0), StepState::Ran(_)));
+    assert!(f.talk(s).working(), "its output is read here");
+    f.model_says(s, says("It is up."));
     f.ask(s, "so?");
-    let shown = tero_ai::prompt::shown(&f.open(s).task);
+    let shown = tero_ai::prompt::shown(&f.answer(s).task);
     assert!(shown.contains("Your command was run on db-1"), "{shown}");
     assert!(shown.contains("up 9 days"));
 }
@@ -1867,26 +2034,17 @@ fn what_a_never_send_host_printed_is_not_remembered_elsewhere() {
     let on = live_on(&mut f, id);
     let (_here, _there) = (f.listen(s), f.listen(on));
     f.ask(s, "is db-1 up?");
-    f.model_says(
-        s,
-        AiEvent::Done(Answer {
-            text: "Look.".into(),
-            commands: vec![tero_ai::Command {
-                line: "uptime".into(),
-                host: Some("db-1".into()),
-                danger: tero_ai::danger::classify("uptime"),
-            }],
-        }),
-    );
-    f.run(s, 0);
+    f.model_says(s, suggests_on(Some("db-1"), "uptime"));
+    f.run(s);
     f.app.safe.hosts.iter_mut().for_each(|h| {
         if h.id == id {
             h.ai = tero_ai::AiPolicy::NeverSend;
         }
     });
     f.runs(on, "uptime", "up 9 days\r\n", 0);
+    assert!(!f.talk(s).working(), "nor does it go by itself");
     f.ask(s, "so?");
-    let shown = tero_ai::prompt::shown(&f.open(s).task);
+    let shown = tero_ai::prompt::shown(&f.answer(s).task);
     assert!(!shown.contains("up 9 days"), "{shown}");
 }
 
@@ -1912,7 +2070,7 @@ fn a_host_set_to_never_send_stops_at_once_and_sends_nothing_after() {
     f.ask(s, "disk space");
     f.app.safe.hosts[0].ai = tero_ai::AiPolicy::NeverSend;
     f.app.restyle_terminals();
-    assert!(f.talk(s).said.is_empty(), "its answer closes");
+    assert!(f.talk(s).chats.is_empty(), "its answer closes");
     assert_eq!(f.app.session_cx().ai_use(f.session(s)), Use::Never);
     f.runs(s, "ls nope", "No such file\r\n", 2);
     assert!(f.talk(s).hint.is_none(), "its output is not kept");
@@ -1923,7 +2081,7 @@ fn a_host_set_to_never_send_stops_at_once_and_sends_nothing_after() {
         Message::Session(s, crate::session::Message::SelectAll),
         Message::Ai(AiMessage::Selected(s, TaskKind::Explain)),
     ]);
-    assert!(f.talk(s).said.is_empty());
+    assert!(f.talk(s).chats.is_empty());
     assert!(f.app.safe.ai_requests.is_empty());
 }
 
@@ -1950,7 +2108,7 @@ fn how_to_ask_is_shown_once_and_only_when_a_model_is_ready() {
     f.app.ai.status = Some(Availability::Ready);
     f.prints(s, "\r\n");
     f.prints(s, PROMPT);
-    assert!(f.talk(s).hint.as_ref().is_some_and(|h| h.failed.is_none()));
+    assert!(matches!(&f.talk(s).hint, Some(h) if h.offers == Offer::HowToAsk));
     f.prints(s, "ls\r\n\x1b]133;C\x07");
     f.prints(s, PROMPT);
     assert!(f.talk(s).hint.is_none());
@@ -1979,10 +2137,10 @@ fn a_cloud_request_is_shown_first_and_sent_once_agreed() {
     let mut scene = canvas.scene(WINDOW);
     let (mut f, s) = with_cloud("ai-preview");
     f.ask(s, "disk space");
-    assert!(f.open(s).previewing(), "not sent yet");
+    assert!(f.answer(s).previewing(), "not sent yet");
     // The Return that asked is not also the one that sends.
     assert_eq!(press(&mut f, &mut scene, ENTER, plain()), None);
-    assert!(f.open(s).previewing());
+    assert!(f.answer(s).previewing());
     // Esc goes back to the words, and nothing was sent.
     press(&mut f, &mut scene, ESC, plain());
     assert!(f.talk(s).asking());
@@ -1995,11 +2153,11 @@ fn a_cloud_request_is_shown_first_and_sent_once_agreed() {
     assert_eq!(noted[0].provider, ProviderKind::Anthropic);
     // Once for each kind of thing that goes.
     f.ask(s, "free space");
-    assert!(f.open(s).work().is_some());
+    assert!(f.answer(s).work().is_some());
     f.model_says(s, AiEvent::Failed(AiError::Refused));
     f.runs(s, "ls nope", "No such file\r\n", 2);
     f.send(vec![Message::Ai(AiMessage::FixFailed(s))]);
-    assert!(f.open(s).previewing(), "a command's output is new");
+    assert!(f.answer(s).previewing(), "a command's output is new");
 }
 
 #[test]
@@ -2010,13 +2168,13 @@ fn an_explanation_from_the_cloud_shows_the_masked_text() {
         Message::Session(s, crate::session::Message::SelectAll),
         Message::Ai(AiMessage::Selected(s, TaskKind::Explain)),
     ]);
-    let Stage::Preview { sends, .. } = &f.open(s).stage else {
+    let Stage::Preview { sends, .. } = &f.answer(s).stage else {
         panic!("a preview")
     };
     assert!(sends.text.contains("DB_PASSWORD=‹secret›"), "{sends:?}");
     assert!(!sends.text.contains("hunter2"));
-    f.on_answer(s, OnAnswer::Close);
-    assert!(f.talk(s).said.is_empty());
+    f.on_answer(s, OnAnswer::Stop);
+    assert!(f.talk(s).chats.is_empty());
     assert!(f.app.safe.ai_requests.is_empty());
 }
 
@@ -2026,7 +2184,7 @@ fn with_the_preview_switched_off_it_is_sent_at_once() {
     f.send(vec![Message::Settings(Pref::PreviewCloud(false))]);
     assert!(f.app.ai.model.is_some(), "the same model");
     f.ask(s, "disk space");
-    assert!(f.open(s).work().is_some());
+    assert!(f.answer(s).work().is_some());
 }
 
 /// An answer from this computer doesn't agree to sending the same text
@@ -2036,7 +2194,7 @@ fn choosing_another_provider_asks_again_and_forgets_the_last() {
     let (mut f, s) = with_ai("ai-switch");
     f.runs(s, "ls nope", "No such file\r\n", 2);
     f.send(vec![Message::Ai(AiMessage::FixFailed(s))]);
-    assert_eq!(f.open(s).source, "On this Mac");
+    assert_eq!(f.answer(s).source, "On this Mac");
     f.model_says(s, AiEvent::Failed(AiError::Other));
     let round = f.app.ai.round();
     f.send(vec![Message::Settings(Pref::Provider(
@@ -2051,12 +2209,12 @@ fn choosing_another_provider_asks_again_and_forgets_the_last() {
     ))]);
     assert!(f.app.ai.status.is_none());
     f.on_answer(s, OnAnswer::Retry);
-    assert!(f.open(s).previewing());
+    assert!(f.answer(s).previewing());
     // And a preview for one is not a preview for the next.
     f.send(vec![Message::Settings(Pref::Provider(
         ProviderKind::LocalServer,
     ))]);
-    assert!(f.talk(s).open.is_none());
+    assert!(f.talk(s).newest().is_none());
 }
 
 #[test]
@@ -2064,14 +2222,14 @@ fn a_model_that_is_not_ready_says_so_in_place_and_nothing_goes() {
     let (mut f, s) = with_cloud("ai-not-set-up");
     f.runs(s, "ls nope", "No such file\r\n", 2);
     f.send(vec![Message::Ai(AiMessage::FixFailed(s))]);
-    let (round, block) = (f.app.ai.round(), f.open(s).block);
+    let (round, block) = (f.app.ai.round(), f.answer(s).block);
     f.send(vec![Message::Ai(AiMessage::Checked(
         round,
         Availability::Unavailable(Unready::NotSetUp),
         super::ai::Then::Preview(s, block),
     ))]);
     assert!(matches!(
-        f.open(s).stage,
+        f.answer(s).stage,
         Stage::Failed(AiError::Unavailable)
     ));
     // Asking keeps the words and sends none.
