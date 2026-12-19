@@ -1610,9 +1610,9 @@ fn the_run_key_runs_what_is_offered() {
     let mut sent = f.listen(s);
     let run = held("Run the suggested command");
     press(&mut f, &mut scene, ENTER, run);
-    if cfg!(target_os = "macos") {
-        assert_eq!(sent.typed(), "", "nothing is offered");
-    }
+    // With nothing offered, Ctrl+Return is the shell's own key.
+    let shells = if cfg!(target_os = "macos") { "" } else { "\r" };
+    assert_eq!(sent.typed(), shells, "nothing is offered");
     f.ask(s, "disk space");
     f.model_says(s, suggests("df -h"));
     press(&mut f, &mut scene, ENTER, run);
