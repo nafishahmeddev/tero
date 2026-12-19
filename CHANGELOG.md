@@ -6,15 +6,23 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
-- **AI, off until you switch it on** (Settings › AI), with the model you choose: Apple's on-device model on Macs that have it, a local server, Anthropic, or any OpenAI-compatible service. Secrets are masked, and you see what goes to a cloud model before it is sent. API keys stay in the system keychain.
-  - **Ask** (⌘I): a command from plain words.
-  - **Explain** and **Suggest a fix** for selected output, from the terminal's menu.
-  - A fix offered when a command fails, in shells that report their commands (OSC 133).
-  - Nothing runs by itself: a command is typed at the prompt without Return, and Tero's own rules mark the ones that change the system or can't be undone.
-  - Secrets are masked before anything is sent, and a host can be set to never send.
+- **AI in the terminal**, off until you switch it on in Settings › AI. This is its first version.
+  - **Ask in place:** press ⌘I (Ctrl+Shift+I on Linux and Windows) or type `#` at an empty prompt. There is no side panel: answers stand between the terminal's own lines, in its colour scheme.
+  - **One step at a time:** an answer suggests one command. Run makes it the real command, its output is read, and the next step follows until the problem is solved.
+  - **One conversation per session:** every question, answer and command is kept in mind. See what goes with a question, take parts out, fold it to one line, or start anew.
+  - **Picks up later:** the last conversation on each host is kept sealed in your safe for 7 days. It can be turned off.
+  - **Explain** and **Suggest a fix** for selected output, and a fix offered when a command fails.
+  - **The model you choose:** Apple's on-device model (Apple silicon, macOS 26 or later, Apple Intelligence on), a local server, Anthropic, or any OpenAI-compatible service. API keys stay in the system keychain.
+  - **You decide:** no suggested command runs until you press Run. Commands that can't be undone ask first and name the host. Secrets are masked before anything is sent, you see what goes to a cloud model first, and a host can be set to never send.
 - A right-click menu in the terminal, with Copy, Paste and Find.
+
+### Changed
+
+- First run shows a picture of what each step makes, beside the step. A locked safe uses the same layout.
 
 ### Security
 
@@ -56,5 +64,6 @@ The first public version.
 - **Keyboard shortcuts** per platform, listed in Settings.
 - **Packages:** macOS (`.dmg`, `.zip`), Linux (`.deb`, `.tar.gz`) and Windows (installer `.exe`, `.zip`), built by GitHub Actions.
 
-[Unreleased]: https://github.com/nafishahmeddev/tero/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/nafishahmeddev/tero/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nafishahmeddev/tero/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/nafishahmeddev/tero/releases/tag/v0.1.0
