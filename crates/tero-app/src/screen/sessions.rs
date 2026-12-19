@@ -450,7 +450,8 @@ fn pane_body<'a>(
             let used = cx.ai_use(s);
             let offers = s.ai.key_runs().is_some() && !s.terminal.full_screen();
             let escapes = s.ai.takes_escape() && !s.terminal.full_screen();
-            let theme = pane_theme(s, cx);
+            // What stands between its lines is the terminal's own.
+            let theme = cx.theme.in_terminal(&look.colors);
             let between = super::ai::blocks(s, cx, &theme, look)
                 .into_iter()
                 .map(|(b, e)| (b, tero_ui::wear(theme.clone(), e)));

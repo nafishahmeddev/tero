@@ -57,7 +57,8 @@ impl Tint {
         legible(self.step(k), on, ratio)
     }
 
-    /// The interface colours: `base` gives the status tones and the scrim.
+    /// The interface colours: `base` gives the states' colours and the scrim.
+    /// Every role is named: none may fall through to the app's own.
     pub fn colors(&self, base: &Colors) -> Colors {
         let surface = SURFACE.map(|k| self.step(k));
         let text = self.text(TEXT, surface[3], TEXT_CONTRAST);
@@ -92,7 +93,33 @@ impl Tint {
                 a: SELECTION,
                 ..accent
             },
-            ..*base
+            // A state keeps its own colour, made readable on this scheme.
+            success: self.tone(base.success, surface[1]),
+            warning: self.tone(base.warning, surface[1]),
+            danger: self.tone(base.danger, surface[1]),
+            info: self.tone(base.info, surface[1]),
+            band: surface[1],
+            scrim: base.scrim,
+            on_brand: base.on_brand,
+        }
+    }
+
+    fn tone(&self, t: ToneColors, on: Color) -> ToneColors {
+        let solid = legible(t.solid, on, ACCENT_CONTRAST);
+        if solid == t.solid {
+            return t;
+        }
+        ToneColors {
+            solid,
+            soft: Color {
+                a: t.soft.a,
+                ..solid
+            },
+            on_solid: if is_dark(solid) {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            },
         }
     }
 
@@ -173,7 +200,9 @@ mod tests {
                     "{name}: secondary"
                 );
                 assert!(contrast(c.text_muted, c.surface_1) >= 3.0, "{name}: muted");
-                assert!(contrast(c.accent.solid, c.bg) >= 3.0, "{name}: accent");
+                for tone in [c.accent, c.success, c.warning, c.danger, c.info] {
+                    assert!(contrast(tone.solid, c.bg) >= 3.0, "{name}: a tone");
+                }
             }
         }
     }

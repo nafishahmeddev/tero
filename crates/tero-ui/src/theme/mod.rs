@@ -7,6 +7,7 @@
 pub mod ai;
 pub mod brand;
 mod chrome;
+mod inline;
 mod palette;
 pub mod schemes;
 mod tint;
