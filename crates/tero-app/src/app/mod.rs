@@ -4,12 +4,14 @@
 //! * `update`: routes each message to its handler.
 //! * `tabs`: sessions, tabs and panes (connect, split, drag, menus).
 //! * `prompts`: host keys, secrets and delete confirmations.
+//! * `ai`: the model, requests to it and what is done with answers.
 //! * `library`: hosts, keys, snippets, tunnels and settings.
 //! * `safes`: the safes: opening, switching, forms, moving hosts.
 //! * `log_book`: the connection log and the Logs page.
 //! * `workspaces`: saved tab layouts.
 //! * `shortcuts`: app-wide keys.
 //! * `view`: the window.
+mod ai;
 mod library;
 mod log_book;
 mod onboarding;
@@ -24,6 +26,7 @@ mod tabs;
 mod update;
 mod view;
 mod workspaces;
+pub use ai::{Message as AiMessage, On as AiOn, Test as AiTest};
 pub use workspaces::{Rename, WorkspaceMessage};
 
 use crate::look::{self, LookEdit};
@@ -174,6 +177,10 @@ pub enum Message {
     DismissToast(u64),
     Tick,
     Shortcut(Shortcut),
+    /// Do what a shortcut does, from a menu.
+    Action(crate::keymap::Action),
+    /// Ask, Explain and Suggest a fix.
+    Ai(AiMessage),
     Shot(shot::Event),
     /// The safes: switching, making, unlocking, moving hosts.
     Safe(SafeMessage),
@@ -205,6 +212,7 @@ pub struct App {
     keys: std::sync::Arc<dyn tero_core::safe::keys::KeyStore>,
     settings: Settings,
     settings_path: PathBuf,
+    ai: ai::Ai,
     /// The connection log (the Logs page).
     history: History,
     history_path: PathBuf,
@@ -304,6 +312,7 @@ impl App {
             system_dark: true,
             settings,
             settings_path,
+            ai: ai::Ai::default(),
             history,
             history_path,
             secrets: Secrets::default(),
@@ -435,7 +444,8 @@ impl App {
     }
 
     /// Give every open terminal the emulator options of its host's look
-    /// (cursor, scrollback). Colours and fonts are read at draw time.
+    /// (cursor, scrollback), and what its host allows AI. Colours and
+    /// fonts are read at draw time.
     fn restyle_terminals(&mut self) {
         let lookup = tero_core::safe::Lookup {
             open: &self.safe,
@@ -445,6 +455,7 @@ impl App {
             let l = look::for_host(&self.settings, s.host.and_then(|h| lookup.host(h)));
             s.terminal.set_options(look::options(&self.settings, &l));
         }
+        self.settle_ai();
     }
 
     /// The focused session of the visible tab.
@@ -515,6 +526,15 @@ impl App {
             && self.active_session().is_some_and(Session::is_live);
         if !self.toasts.is_empty() || live_clock {
             subs.push(time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+        }
+        if self.ai_moves() {
+            subs.push(
+                time::every(Duration::from_secs_f32(1.0 / tero_ui::tokens::ai::FPS))
+                    .map(|_| Message::Ai(AiMessage::Frame)),
+            );
+        }
+        if self.awaits_model() {
+            subs.push(time::every(ai::RECHECK).map(|_| Message::Ai(AiMessage::Check)));
         }
         // First run's safe step: any key may have turned Caps Lock on or
         // off, typed into a field or not.

@@ -357,10 +357,19 @@ impl App {
             self.menu = None;
             self.drag = None;
         }
+        let looks = matches!(
+            msg,
+            settings::Message::Open | settings::Message::Section(_) | settings::Message::Assist(_)
+        );
         match settings::update(&mut self.preferences, &self.settings, msg) {
             settings::Action::None => {}
             settings::Action::Changed(next) => self.apply_settings(next),
+            settings::Action::Ai(a) => return self.on_ai_setting(a),
             settings::Action::Safe(m) => return self.on_safe(m),
+        }
+        // The AI section says whether the model is ready.
+        if looks && self.preferences.open && self.preferences.section == settings::Section::Ai {
+            return self.on_ai(super::AiMessage::Check);
         }
         Task::none()
     }

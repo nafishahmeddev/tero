@@ -21,6 +21,22 @@ cp "$bin_dir/tero" "$app/Contents/MacOS/tero"
 cp packaging/macos/Tero.icns "$app/Contents/Resources/Tero.icns"
 sed "s/__VERSION__/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 
+# The bridge to the system's on-device model: Apple silicon only, and only
+# with an SDK that has the model (macOS 26). Without it the app works the
+# same and Settings › AI says the model isn't available. A release must not
+# lose it unnoticed: TERO_NEEDS_ON_DEVICE=1 makes its absence an error.
+if lipo -archs "$app/Contents/MacOS/tero" | grep -qw arm64; then
+  sdk="$(xcrun --sdk macosx --show-sdk-version)"
+  if [ "${sdk%%.*}" -ge 26 ]; then
+    scripts/build-on-device.sh "$app/Contents/Frameworks"
+  elif [ "${TERO_NEEDS_ON_DEVICE:-}" = 1 ]; then
+    echo "error: the on-device model bridge needs the macOS 26 SDK (found $sdk)" >&2
+    exit 1
+  else
+    echo "note: macOS $sdk SDK; built without the on-device model bridge" >&2
+  fi
+fi
+
 # The keychain trusts an app by its signature's designated requirement.
 # Ad-hoc signing pins that to this build's hash, so every rebuild is a new
 # app to the keychain and macOS asks for the login password again to read

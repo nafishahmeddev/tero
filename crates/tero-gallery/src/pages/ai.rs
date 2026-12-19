@@ -6,10 +6,11 @@ use iced::widget::{column, container, row, space};
 use iced::{Length, alignment};
 use std::rc::Rc;
 use tero_ui::components::{
-    AskBar, AskState, Button, CardBody, CardKind, ChromeBar, ChromeTab, CommandAnswer, Destination,
-    Exchange, MenuEntry, MenuItem, Risk, Size, Strip, StripView, ai_block, ai_progress, attached,
-    chrome_icon, chrome_toggle, compact_setting_row, failed_line, form_section, menu, pane_frame,
-    risk_line, select, setting_row, settings_group, switch, terminal_preview, thinking, typography,
+    AskBar, AskState, Button, CardAbout, CardBody, CardKind, ChromeBar, ChromeTab, CommandAnswer,
+    Destination, Exchange, MenuEntry, MenuItem, Risk, Size, Strip, StripView, ai_block,
+    ai_progress, attached, chrome_icon, chrome_toggle, failed_line, form_section, form_setting,
+    menu, pane_frame, risk_line, select, setting_row, settings_group, switch, terminal_preview,
+    thinking, typography,
 };
 use tero_ui::style::container::Class as Box_;
 use tero_ui::style::text::Class as TextClass;
@@ -20,7 +21,7 @@ const MARK: &str = "‹secret›";
 
 /// The moment the still pictures show: the progress line mid-track, the
 /// shimmer part way over "Thinking".
-pub const STILL: f32 = 0.8;
+pub const STILL: f32 = tokens::ai::STILL;
 
 // Terminal colours by ANSI index.
 const G: Option<usize> = Some(2);
@@ -195,7 +196,7 @@ fn restart_nginx() -> CommandAnswer<'static, Message> {
         note: "Restarts nginx, then shows whether it is running again.",
         risk: Risk::Changes,
         reason: Some("Starts, stops or changes a service"),
-        on_put: Message::Noop,
+        on_put: Ok(Message::Noop),
         on_copy: Message::Noop,
         on_edit: Some(Message::Noop),
     }
@@ -207,7 +208,7 @@ fn prune() -> CommandAnswer<'static, Message> {
         note: "Removes stopped containers, unused images, networks and volumes.",
         risk: Risk::Danger,
         reason: Some("Removes containers or their data for good"),
-        on_put: Message::Noop,
+        on_put: Ok(Message::Noop),
         on_copy: Message::Noop,
         on_edit: Some(Message::Noop),
     }
@@ -219,7 +220,7 @@ fn listening() -> CommandAnswer<'static, Message> {
         note: "Lists the program listening on port 8080, with its process id.",
         risk: Risk::Safe,
         reason: None,
-        on_put: Message::Noop,
+        on_put: Ok(Message::Noop),
         on_copy: Message::Noop,
         on_edit: Some(Message::Noop),
     }
@@ -242,6 +243,7 @@ fn ask(
     AskBar {
         id: "ai-ask",
         t,
+        focused: true,
         query,
         state,
         on_input: Box::new(|_| Message::Noop),
@@ -272,8 +274,8 @@ fn exchange(
         kind,
         t,
         about: match kind {
-            CardKind::Explain => SELECTED,
-            CardKind::Fix => FAILED_CMD,
+            CardKind::Explain => CardAbout::Output(SELECTED),
+            CardKind::Fix => CardAbout::Command(FAILED_CMD),
         },
         source,
         cut: None,
@@ -296,7 +298,7 @@ fn fixed(theme: &Theme) -> Element<'static, Message> {
                 note: "Restarts the nginx service.",
                 risk: Risk::Changes,
                 reason: Some("Starts, stops or changes a service"),
-                on_put: Message::Noop,
+                on_put: Ok(Message::Noop),
                 on_copy: Message::Noop,
                 on_edit: None,
             },
@@ -632,7 +634,7 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
             t,
             "what's using port 8080",
             AskState::Failed {
-                message: "The model didn't return a command. Try rewording.",
+                message: "The model didn't return a command. Try rewording.".into(),
                 on_retry: Message::Noop
             }
         ),
@@ -661,14 +663,15 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
             CardKind::Explain,
             "Local server",
             CardBody::Failed {
-                message: "Can't reach the model. Check the connection or the server address.",
+                message: "Can't reach the model. Check the connection or the server address."
+                    .into(),
                 on_retry: Message::Noop
             }
         ),
         Exchange {
             kind: CardKind::Fix,
             t,
-            about: FAILED_CMD,
+            about: CardAbout::Command(FAILED_CMD),
             source: "On this Mac",
             cut: Some("Only the last 120 lines were sent."),
             body: CardBody::Closed,
@@ -717,7 +720,7 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
         .spacing(tokens::space::SM),
         container(form_section(
             Some("AI"),
-            compact_setting_row(
+            form_setting(
                 "Never send to AI",
                 Some("This host's output stays out of Explain, Suggest a fix and Ask."),
                 switch(true, |_| Message::Noop),

@@ -32,6 +32,10 @@ pub struct Safe {
     /// it is named here, so one can be made before any host moves in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_groups: Vec<String>,
+    /// One record per AI request, oldest first: its size and time, never
+    /// its text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_requests: Vec<tero_ai::audit::Record>,
 }
 
 impl Safe {
@@ -45,6 +49,17 @@ impl Safe {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
+    }
+
+    /// How many AI requests a safe remembers.
+    pub const AI_REQUESTS: usize = 1000;
+
+    /// Add an AI request to the record, dropping the oldest past
+    /// [`Self::AI_REQUESTS`].
+    pub fn record_ai(&mut self, r: tero_ai::audit::Record) {
+        self.ai_requests.push(r);
+        let over = self.ai_requests.len().saturating_sub(Self::AI_REQUESTS);
+        self.ai_requests.drain(..over);
     }
 
     pub fn host(&self, id: Uuid) -> Option<&Host> {
@@ -298,6 +313,35 @@ impl Safe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_says_never_send_only_when_it_is_set() {
+        let mut h = Host::new("web", "10.0.0.1", "deploy");
+        let plain = serde_json::to_string(&h).unwrap();
+        assert!(!plain.contains("\"ai\""), "{plain}");
+        h.ai = tero_ai::AiPolicy::NeverSend;
+        let set = serde_json::to_string(&h).unwrap();
+        assert!(set.contains(r#""ai":"never_send""#), "{set}");
+        assert_eq!(serde_json::from_str::<Host>(&set).unwrap(), h);
+    }
+
+    #[test]
+    fn the_ai_record_keeps_the_newest_requests() {
+        let mut safe = Safe::default();
+        for at in 0..Safe::AI_REQUESTS as u64 + 5 {
+            safe.record_ai(tero_ai::audit::Record {
+                at,
+                host: "h".into(),
+                task: tero_ai::TaskKind::Ask,
+                provider: tero_ai::ProviderKind::OnDevice,
+                bytes_sent: 1,
+                masked: 0,
+                outcome: tero_ai::audit::Outcome::Answered,
+            });
+        }
+        assert_eq!(safe.ai_requests.len(), Safe::AI_REQUESTS);
+        assert_eq!(safe.ai_requests[0].at, 5);
+    }
 
     #[test]
     fn hosts_move_into_a_group_and_out_of_it() {

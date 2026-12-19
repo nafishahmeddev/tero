@@ -1,3 +1,4 @@
+use crate::marks::{Failure, Watch};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
@@ -129,6 +130,8 @@ pub struct Terminal {
     parser: Processor,
     events: Listener,
     size: GridSize,
+    /// Follows the shell's commands, while asked to.
+    watch: Option<Watch>,
 }
 
 impl Terminal {
@@ -143,6 +146,7 @@ impl Terminal {
             parser: Processor::new(),
             events,
             size,
+            watch: None,
         }
     }
 
@@ -153,8 +157,49 @@ impl Terminal {
 
     /// Feed bytes received from the remote shell.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Output> {
-        self.parser.advance(&mut self.term, bytes);
+        match &mut self.watch {
+            None => self.parser.advance(&mut self.term, bytes),
+            Some(watch) => {
+                let mut rest = bytes;
+                while !rest.is_empty() {
+                    let (n, mark) = watch.next(rest);
+                    self.parser.advance(&mut self.term, &rest[..n]);
+                    if let Some(mark) = mark {
+                        let column = self.term.grid().cursor.point.column.0;
+                        watch.reached(mark, column, self.size.columns);
+                    }
+                    rest = &rest[n..];
+                }
+            }
+        }
         self.drain()
+    }
+
+    /// Follow the commands the shell reports (or stop, and forget them),
+    /// to know the last one that failed.
+    pub fn watch(&mut self, on: bool) {
+        match (on, &self.watch) {
+            (true, None) => self.watch = Some(Watch::default()),
+            (false, Some(_)) => self.watch = None,
+            _ => {}
+        }
+    }
+
+    /// The last command, if it ended with an error and the shell said so.
+    pub fn failed(&self) -> Option<&Failure> {
+        self.watch.as_ref()?.failed.as_ref()
+    }
+
+    pub fn dismiss_failed(&mut self) {
+        if let Some(w) = &mut self.watch {
+            w.failed = None;
+        }
+    }
+
+    /// Whether a full-screen program (an editor, a pager) has the screen:
+    /// what is typed goes to it, not to a prompt.
+    pub fn full_screen(&self) -> bool {
+        self.mode().contains(TermMode::ALT_SCREEN)
     }
 
     fn drain(&mut self) -> Vec<Output> {

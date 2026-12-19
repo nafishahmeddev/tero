@@ -16,6 +16,11 @@ pub enum Script {
     Answer { pieces: Vec<String>, gap: Duration },
     /// Sends `pieces`, then fails with `error`.
     Fail { pieces: Vec<String>, error: AiError },
+    /// Sends what the function makes of the prompt, word by word.
+    By {
+        answer: fn(&Prompt) -> String,
+        gap: Duration,
+    },
     /// Never sends anything (to test timeouts).
     Silent,
 }
@@ -26,6 +31,10 @@ pub struct Fake {
     script: Script,
     /// Every prompt it was given, to check what was sent.
     pub prompts: Mutex<Vec<Prompt>>,
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_inclusive(' ').map(str::to_string).collect()
 }
 
 impl Fake {
@@ -40,9 +49,8 @@ impl Fake {
 
     /// Answers `text` split into words, at once.
     pub fn answering(text: &str) -> Self {
-        let pieces = text.split_inclusive(' ').map(str::to_string).collect();
         Self::new(Script::Answer {
-            pieces,
+            pieces: words(text),
             gap: Duration::ZERO,
         })
     }
@@ -69,11 +77,19 @@ impl Provider for Fake {
     }
 
     fn generate(&self, prompt: Prompt) -> BoxStream<'static, Result<String, AiError>> {
+        let asked = prompt.clone();
         self.prompts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(prompt);
-        match self.script.clone() {
+        let script = match self.script.clone() {
+            Script::By { answer, gap } => Script::Answer {
+                pieces: words(&answer(&asked)),
+                gap,
+            },
+            other => other,
+        };
+        match script {
             Script::Answer { pieces, gap } => stream::iter(pieces)
                 .then(move |p| async move {
                     if !gap.is_zero() {
@@ -85,7 +101,7 @@ impl Provider for Fake {
             Script::Fail { pieces, error } => stream::iter(pieces.into_iter().map(Ok))
                 .chain(stream::once(async move { Err(error) }))
                 .boxed(),
-            Script::Silent => stream::pending().boxed(),
+            Script::By { .. } | Script::Silent => stream::pending().boxed(),
         }
     }
 }

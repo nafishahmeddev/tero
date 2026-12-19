@@ -8,6 +8,8 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# What a host, the settings and the safe say about AI (no UI, no model).
+tero-ai = { path = "../tero-ai" }
 # `ring` instead of the default aws-lc-rs: pure Rust + asm, no CMake/NASM
 # toolchain on Windows, and a smaller binary. Everything else is russh's
 # default algorithm set.

@@ -1318,3 +1318,279 @@ fn a_shortcut_in_a_field_is_not_typed_into_it() {
         "⌘L opened a local terminal"
     );
 }
+
+// ---- AI ------------------------------------------------------------------
+
+use super::{AiMessage, AiOn};
+use crate::assist::{Stage, Use};
+use tero_ai::provider::fake::Fake;
+use tero_ai::{Answer, Availability, Event as AiEvent, TaskKind};
+
+/// A live session on a saved host, AI on, with a model that is ready.
+fn with_ai(name: &str) -> (Fixture, SessionId) {
+    let mut f = fixture(name);
+    let host = tero_core::Host::new("web", "10.0.0.1", "deploy");
+    let id = host.id;
+    f.app.safe.hosts.push(host);
+    f.app.settings.ai.enabled = true;
+    f.app.ai.model = Some(std::sync::Arc::new(Fake::answering("ls\nLists files.")));
+    f.app.ai.status = Some(Availability::Ready);
+    let s = live(&mut f);
+    f.app.session_mut(s).expect("session").host = Some(id);
+    f.app.settle_ai();
+    (f, s)
+}
+
+impl Fixture {
+    fn prints(&mut self, s: SessionId, text: &str) {
+        self.send(vec![Message::Session(
+            s,
+            crate::session::Message::Shell(tero_core::shell::ShellEvent::Output(text.into())),
+        )]);
+    }
+
+    fn ai_on(&mut self, s: SessionId, on: AiOn) {
+        self.send(vec![Message::Ai(AiMessage::Block(s, on))]);
+    }
+
+    /// The model brings `event` for the request out on `s`.
+    fn model_says(&mut self, s: SessionId, event: AiEvent) {
+        let run = self.block(s).and_then(|b| b.work()).expect("a request").run;
+        self.send(vec![Message::Ai(AiMessage::Reply(
+            s,
+            run,
+            super::ai::Reply::Event(event),
+        ))]);
+    }
+
+    fn block(&self, s: SessionId) -> Option<&crate::assist::Block> {
+        self.app.sessions.iter().find(|x| x.id == s)?.ai.as_ref()
+    }
+}
+
+fn suggests(line: &str) -> AiEvent {
+    AiEvent::Done(Answer::Command {
+        why: None,
+        line: line.into(),
+        note: "It does.".into(),
+        danger: tero_ai::danger::classify(line),
+    })
+}
+
+const FAILED: &str =
+    "\x1b]133;B\x07ls nope\r\n\x1b]133;C\x07ls: nope: No such file\r\n\x1b]133;D;2\x07";
+
+#[test]
+fn ask_opens_by_its_key_takes_the_typing_and_gives_it_back() {
+    let Some(mut canvas) = Canvas::new() else {
+        return;
+    };
+    let mut scene = canvas.scene(WINDOW);
+    let (mut f, s) = with_ai("ai-ask");
+    let x = Key::Character("x".into());
+    assert_eq!(
+        press(&mut f, &mut scene, x.clone(), Modifiers::empty()),
+        Some(s)
+    );
+    press(
+        &mut f,
+        &mut scene,
+        Key::Character("i".into()),
+        held("Ask AI"),
+    );
+    assert!(f.block(s).is_some_and(|b| b.has_field()));
+    assert_eq!(
+        press(&mut f, &mut scene, x.clone(), Modifiers::empty()),
+        None,
+        "typing is the field's"
+    );
+    // A press in the terminal takes the keyboard back.
+    f.send(vec![Message::Session(
+        s,
+        crate::session::Message::Select(tero_term::Select::Start {
+            column: 2,
+            line: 1,
+            right_half: false,
+            kind: tero_term::SelectKind::Chars,
+        }),
+    )]);
+    assert_eq!(press(&mut f, &mut scene, x, Modifiers::empty()), Some(s));
+    // The key again goes to the field, and once more closes it.
+    for open in [true, false] {
+        press(
+            &mut f,
+            &mut scene,
+            Key::Character("i".into()),
+            held("Ask AI"),
+        );
+        assert_eq!(f.block(s).is_some(), open);
+    }
+}
+
+/// Whatever is pressed after an answer, Return is never among what
+/// reaches the shell, and a held Return stays out of it.
+#[test]
+fn an_answer_goes_to_the_prompt_by_return_without_running() {
+    let Some(mut canvas) = Canvas::new() else {
+        return;
+    };
+    let mut scene = canvas.scene(WINDOW);
+    let (mut f, s) = with_ai("ai-put");
+    f.send(vec![Message::Ai(AiMessage::Ask)]);
+    f.ai_on(s, AiOn::Pick("Free up disk space"));
+    f.model_says(s, suggests("df -h"));
+    let enter = || Key::Named(Named::Enter);
+    // At once: the Return was meant for something else.
+    press(&mut f, &mut scene, enter(), Modifiers::empty());
+    assert!(f.block(s).is_some(), "an unread answer is not taken");
+    std::thread::sleep(crate::assist::READ_FIRST);
+    assert_eq!(
+        press(&mut f, &mut scene, enter(), Modifiers::empty()),
+        None,
+        "Return itself is not typed"
+    );
+    assert!(f.block(s).is_none(), "it went to the prompt");
+    // Still held: the terminal has the keyboard, and does not type it.
+    let repeat = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: enter(),
+        modified_key: enter(),
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: Some("\r".into()),
+        repeat: true,
+    });
+    let sent = scene.event(f.app.view(), repeat, Point::ORIGIN);
+    assert!(
+        !sent
+            .iter()
+            .any(|m| matches!(m, Message::Session(_, crate::session::Message::Input(_)))),
+        "a held Return runs nothing"
+    );
+    // Pressed anew, it is the person's own.
+    assert_eq!(
+        press(&mut f, &mut scene, enter(), Modifiers::empty()),
+        Some(s)
+    );
+}
+
+#[test]
+fn a_dangerous_answer_takes_its_button_and_a_full_screen_program_takes_none() {
+    let (mut f, s) = with_ai("ai-danger");
+    f.send(vec![Message::Ai(AiMessage::Ask)]);
+    f.ai_on(s, AiOn::Pick("Free up disk space"));
+    f.model_says(s, suggests("rm -rf /srv"));
+    std::thread::sleep(crate::assist::READ_FIRST);
+    f.key(Key::Named(Named::Enter), Modifiers::empty());
+    assert!(f.block(s).is_some(), "Return does not take it");
+    f.prints(s, "\x1b[?1049h");
+    f.ai_on(s, AiOn::Put);
+    assert!(f.block(s).is_some(), "an editor is open");
+    f.prints(s, "\x1b[?1049l");
+    f.ai_on(s, AiOn::Put);
+    assert!(f.block(s).is_none());
+}
+
+#[test]
+fn a_failed_command_offers_a_fix_and_the_request_is_noted_without_its_text() {
+    let (mut f, s) = with_ai("ai-fix");
+    f.prints(s, FAILED);
+    f.send(vec![Message::Ai(AiMessage::FixFailed(s))]);
+    assert_eq!(f.block(s).map(|b| b.kind()), Some(TaskKind::Fix));
+    f.model_says(s, suggests("ls"));
+    let noted = &f.app.safe.ai_requests;
+    assert_eq!(noted.len(), 1);
+    let text = format!("{noted:?}");
+    assert!(
+        !text.contains("nope") && !text.contains("No such"),
+        "{text}"
+    );
+}
+
+#[test]
+fn escape_stops_the_model_then_closes() {
+    let (mut f, s) = with_ai("ai-esc");
+    f.send(vec![Message::Ai(AiMessage::Ask)]);
+    f.ai_on(s, AiOn::Pick("Free up disk space"));
+    f.key(Key::Named(Named::Escape), Modifiers::empty());
+    assert!(matches!(f.block(s).map(|b| &b.stage), Some(Stage::Typing)));
+    assert_eq!(
+        f.app.safe.ai_requests[0].outcome,
+        tero_ai::audit::Outcome::Cancelled
+    );
+    f.key(Key::Named(Named::Escape), Modifiers::empty());
+    assert!(f.block(s).is_none());
+}
+
+#[test]
+fn a_host_set_to_never_send_stops_at_once_and_sends_nothing_after() {
+    let (mut f, s) = with_ai("ai-never");
+    f.prints(s, FAILED);
+    f.send(vec![Message::Ai(AiMessage::Ask)]);
+    f.app.safe.hosts[0].ai = tero_ai::AiPolicy::NeverSend;
+    f.app.restyle_terminals();
+    assert!(f.block(s).is_none(), "its block closes");
+    let x = f.app.sessions.iter().find(|x| x.id == s).expect("session");
+    assert_eq!(f.app.ai_use(x), Use::Never);
+    assert!(x.terminal.failed().is_none(), "its output is not kept");
+    f.prints(s, FAILED);
+    f.send(vec![
+        Message::Ai(AiMessage::Ask),
+        Message::Ai(AiMessage::FixFailed(s)),
+        Message::Session(s, crate::session::Message::SelectAll),
+        Message::Ai(AiMessage::Selected(s, TaskKind::Explain)),
+    ]);
+    assert!(f.block(s).is_none());
+    assert!(f.app.safe.ai_requests.is_empty());
+}
+
+#[test]
+fn with_ai_off_there_is_no_button_no_model_and_no_watching() {
+    let Some(mut canvas) = Canvas::new() else {
+        return;
+    };
+    let mut scene = canvas.scene(WINDOW);
+    let (mut f, s) = with_ai("ai-off");
+    let button = || iced::widget::Id::new(crate::screen::sessions::ASK_BUTTON);
+    assert!(scene.bounds(f.app.view(), button()).is_some());
+    f.send(vec![Message::Settings(
+        crate::screen::settings::Message::Assist(false),
+    )]);
+    assert!(scene.bounds(f.app.view(), button()).is_none());
+    assert!(f.app.ai.model.is_none());
+    f.prints(s, FAILED);
+    f.send(vec![Message::Ai(AiMessage::Ask)]);
+    assert!(f.block(s).is_none());
+    assert!(f.app.sessions[0].terminal.failed().is_none());
+}
+
+#[test]
+fn a_terminals_menu_opens_at_the_pointer_inside_the_window() {
+    let Some(mut canvas) = Canvas::new() else {
+        return;
+    };
+    let (mut f, s) = with_ai("ai-menu");
+    f.prints(s, "some output");
+    f.send(vec![Message::Session(
+        s,
+        crate::session::Message::SelectAll,
+    )]);
+    for at in [
+        Point::new(400.0, 300.0),
+        Point::new(WINDOW.width - 30.0, WINDOW.height - 60.0),
+    ] {
+        let mut scene = canvas.scene(WINDOW);
+        f.pointer(&mut scene, Mouse::CursorMoved { position: at }, at);
+        f.pointer(&mut scene, Mouse::ButtonPressed(Button::Right), at);
+        assert!(matches!(
+            f.app.menu,
+            Some((super::MenuFor::Terminal(id), _)) if id == s
+        ));
+        let menu = f.bounds(&mut scene, iced::widget::Id::new(tero_ui::headless::MENU));
+        assert!(menu.x + menu.width <= WINDOW.width && menu.y + menu.height <= WINDOW.height);
+        assert!((menu.x - at.x).abs() <= tokens::layout::MENU_WIDTH);
+        f.app.menu = None;
+    }
+}

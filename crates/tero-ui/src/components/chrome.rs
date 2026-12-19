@@ -303,6 +303,21 @@ pub fn chrome_toggle<'a, M: Clone + 'a>(
     )
 }
 
+/// A [`chrome_toggle`] that does nothing now; the tip says why.
+pub fn chrome_unavailable<'a, M: Clone + 'a>(icon: Icon, why: &'a str) -> Element<'a, M> {
+    tip(
+        button(
+            container(icon.view(tokens::icon::CHROME, TextClass::Disabled)).center(Length::Fill),
+        )
+        .padding(0)
+        .width(tokens::layout::CHROME_TAB_HEIGHT)
+        .height(tokens::layout::CHROME_TAB_HEIGHT)
+        .class(Class::ChromeIcon),
+        why,
+        Position::Bottom,
+    )
+}
+
 /// The band: `lead` (the macOS traffic lights' room,
 /// or the logo), the `fixed` tabs (safe, SFTP), a divider, the session
 /// `tabs`, the new-tab button, then free space that drags the window

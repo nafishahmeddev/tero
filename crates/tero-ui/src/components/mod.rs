@@ -75,8 +75,8 @@ pub use ai::{
 };
 pub use anchor::anchor;
 pub use answer::{
-    AskBar, AskState, CardBody, CardKind, CommandAnswer, Destination, Exchange, Risk, failed_line,
-    prose, risk_line, sent_text,
+    AskBar, AskState, CardAbout, CardBody, CardKind, CommandAnswer, Destination, Exchange, Risk,
+    failed_line, prose, risk_line, sent_text,
 };
 pub use avatar::{AvatarSize, avatar};
 pub use badge::{badge, chip, pill, status};
@@ -88,7 +88,8 @@ pub use card::{card, section};
 pub use centered::{centered_fit, centered_scroll};
 pub use check::{check, check_maybe};
 pub use chrome::{
-    ChromeBar, ChromeTab, Strip, StripView, chrome_home, chrome_icon, chrome_toggle, tab_widths,
+    ChromeBar, ChromeTab, Strip, StripView, chrome_home, chrome_icon, chrome_toggle,
+    chrome_unavailable, tab_widths,
 };
 pub use connect::{
     ChallengeCard, HostKeyCard, SecretCard, challenge_card, host_key_card, secret_card,
@@ -114,7 +115,10 @@ pub use quick_connect::quick_connect;
 pub use route::{Hop, Stop, route};
 pub use segmented::{PaneChoice, icon_toggle, pane_switcher, segmented};
 pub use select::select;
-pub use settings::{compact_setting_row, setting_row, settings_group, stepper, switch};
+pub use settings::{
+    compact_setting_row, form_setting, setting_row, setting_row_text, settings_group, stepper,
+    switch, switch_off,
+};
 pub use setup::{choice_row, feature_line, notice, segment_meter, shortcut_line};
 pub use side_pane::{SidePane, form_section, inline_field};
 pub use side_panel::{

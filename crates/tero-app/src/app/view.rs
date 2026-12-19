@@ -54,6 +54,8 @@ impl App {
             installed_fonts: &self.installed_fonts,
             drag: self.drag.map(|d| d.item),
             asking: self.asking(),
+            ai_on: self.settings.ai.enabled,
+            ai_t: self.ai.t,
         }
     }
 
@@ -245,6 +247,11 @@ impl App {
                     open: self.file.is_some(),
                     has_password: self.file.as_ref().is_some_and(|f| f.has_password()),
                 },
+                settings::Ai {
+                    status: self.ai.status,
+                    test: self.ai.test,
+                    requests: self.safe.ai_requests.len(),
+                },
                 &self.installed_fonts,
                 &self.theme,
             )
@@ -310,7 +317,7 @@ impl App {
                     logs::safes_in_log(&self.history, &self.settings.shelf),
                     self.logs.safe,
                 )),
-                _ => sessions::menu(target, &self.tabs, &self.sessions),
+                _ => sessions::menu(target, &self.tabs, self.session_cx()),
             }
         {
             layered = layered.menu(menu, at, Message::CloseMenu);

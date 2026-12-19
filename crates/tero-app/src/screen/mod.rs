@@ -1,6 +1,7 @@
 //! Screens. Each owns its local state and messages; the app routes between
 //! them and performs side effects (saving, connecting) they ask for.
 
+pub mod ai;
 pub mod appearance;
 pub mod connecting;
 pub mod editor;

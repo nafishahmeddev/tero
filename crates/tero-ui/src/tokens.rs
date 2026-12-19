@@ -77,6 +77,10 @@ pub mod ai {
     pub const FADE_IN: f32 = 0.18;
     /// How many of the newest streamed characters are still fading in.
     pub const TAIL: usize = 12;
+    /// The moment of a working block shown still (Reduce Motion, pictures).
+    pub const STILL: f32 = 0.8;
+    /// The longest command the chip after a request shows, in characters.
+    pub const CHIP: usize = 48;
     /// Frames per second while something AI moves; none otherwise.
     pub const FPS: f32 = 30.0;
 }
@@ -518,8 +522,10 @@ pub mod inset {
     /// A keycap in a shortcut list.
     pub const KEYCAP: [f32; 2] = [0.0, 7.0];
     pub const CHIP: [f32; 2] = [4.0, 8.0];
-    /// Around `code` and a masked secret inside running text.
-    pub const CODE_SPAN: [f32; 2] = [0.0, 4.0];
+    /// Around `code` and a masked secret inside running text. A span's
+    /// fill takes no room of its own, so it stays within the space and
+    /// the punctuation beside it.
+    pub const CODE_SPAN: [f32; 2] = [0.0, 2.0];
     pub const SEGMENT: [f32; 2] = [4.0, 12.0];
     /// Inside a swatch's rendered terminal.
     pub const SWATCH_PREVIEW: [f32; 2] = [8.0, 8.0];

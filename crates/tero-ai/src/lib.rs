@@ -25,7 +25,7 @@ pub mod prompt;
 pub mod provider;
 mod run;
 
-pub use context::{AiPolicy, Prepared, Source};
+pub use context::{AiPolicy, Blocked, Prepared, Source, prepare};
 pub use provider::{Availability, CancelToken, Provider, ProviderKind};
 pub use run::run;
 
@@ -36,7 +36,9 @@ pub enum Task {
     Explain { text: Prepared, host: HostFacts },
     /// A command for one that failed, from its output.
     Fix {
-        command: Prepared,
+        /// The command, when the shell reported it; otherwise it is in
+        /// `output`, with the prompt it was typed at.
+        command: Option<Prepared>,
         output: Prepared,
         exit: Option<i32>,
         host: HostFacts,
@@ -66,9 +68,24 @@ impl Task {
             Task::Explain { text, .. } => text.masked(),
             Task::Fix {
                 command, output, ..
-            } => command.masked() + output.masked(),
+            } => command.as_ref().map_or(0, Prepared::masked) + output.masked(),
             Task::Ask { words, .. } => words.masked(),
         }
+    }
+
+    /// Bytes of the person's text it sends.
+    pub fn len(&self) -> usize {
+        match self {
+            Task::Explain { text, .. } => text.len(),
+            Task::Fix {
+                command, output, ..
+            } => command.as_ref().map_or(0, Prepared::len) + output.len(),
+            Task::Ask { words, .. } => words.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -111,13 +128,16 @@ pub enum Answer {
     },
     /// A command to place at the prompt, typed but never entered.
     Command {
+        /// Why the command before it failed (a fix only).
+        why: Option<String>,
         line: String,
         note: String,
         danger: danger::Verdict,
     },
 }
 
-/// Why a task did not finish. Each has one fixed sentence for the UI.
+/// Why a task did not finish. Each has one fixed sentence for the UI
+/// ([`AiError::words`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AiError {
     #[error("This model isn't available right now.")]
@@ -136,4 +156,28 @@ pub enum AiError {
     Cancelled,
     #[error("Something went wrong with the model. Try again.")]
     Other,
+}
+
+impl AiError {
+    /// The sentence shown for it under a request of `kind`.
+    pub fn words(self, kind: TaskKind) -> String {
+        match (self, kind) {
+            (AiError::Refused, TaskKind::Explain) => {
+                "The model didn't explain this. Try a different selection.".to_owned()
+            }
+            (AiError::Refused, TaskKind::Fix) => {
+                "The model didn't find a fix. Try Explain on the output instead.".to_owned()
+            }
+            (AiError::TooLong, TaskKind::Ask) => {
+                "That's more than the model can read at once. Use fewer words.".to_owned()
+            }
+            _ => self.to_string(),
+        }
+    }
+}
+
+/// What a fix has said so far, for showing while it streams: why the
+/// command failed, which comes before the command itself.
+pub fn fix_so_far(text: &str) -> &str {
+    text.trim_start().lines().next().unwrap_or_default()
 }

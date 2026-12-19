@@ -1,6 +1,7 @@
 use crate::appearance::LookOverride;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use tero_ai::AiPolicy;
 use uuid::Uuid;
 
 /// A saved server.
@@ -33,6 +34,9 @@ pub struct Host {
     /// The operating system seen at the last login; `None` until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<crate::os::Os>,
+    /// Whether this host's output may go to AI; only "never" is saved.
+    #[serde(default, skip_serializing_if = "AiPolicy::is_allow")]
+    pub ai: AiPolicy,
 }
 
 fn default_port() -> u16 {
@@ -62,6 +66,7 @@ impl Host {
             keepalive_secs: 30,
             appearance: LookOverride::default(),
             os: None,
+            ai: AiPolicy::Allow,
         }
     }
 }

@@ -1,11 +1,12 @@
 # Architecture
 
-Tero is a Cargo workspace of five crates. Each one depends only on the
+Tero is a Cargo workspace of six crates. Each one depends only on the
 crates above it in this list:
 
 | Crate | Depends on | Role |
 | --- | --- | --- |
-| `tero-core` | none | The engine. No UI code. |
+| `tero-ai` | none | What is sent to a model and what may come back. No UI code. |
+| `tero-core` | `tero-ai` | The engine. No UI code. |
 | `tero-term` | none | Terminal state and its iced widget. |
 | `tero-ui` | none | The design system: tokens, theme, styles, components. |
 | `tero-gallery` | `tero-ui` | The living style guide. |

@@ -13,6 +13,7 @@ use iced::widget::text::{Span, Wrapping};
 use iced::widget::tooltip::Position;
 use iced::widget::{column, container, rich_text, row, scrollable, space, span};
 use iced::{Font, Length, alignment, border};
+use std::borrow::Cow;
 
 /// What running a suggested command can do, as Tero's own rules rate it
 /// (never the model).
@@ -73,7 +74,8 @@ pub struct CommandAnswer<'a, M> {
     pub risk: Risk,
     /// Why the rules rated it so ("Deletes files").
     pub reason: Option<&'a str>,
-    pub on_put: M,
+    /// `Err`: why it can't go to the prompt now.
+    pub on_put: Result<M, &'a str>,
     pub on_copy: M,
     /// Back into the Ask field as text; none in a fix card.
     pub on_edit: Option<M>,
@@ -120,12 +122,11 @@ impl<'a, M: Clone + 'a> From<CommandAnswer<'a, M>> for Element<'a, M> {
             } else {
                 Button::primary("Put at prompt")
             };
-            actions.push(
-                put.icon(Icon::Terminal)
-                    .size(Size::Sm)
-                    .on_press(a.on_put.clone())
-                    .into(),
-            );
+            let put = put.icon(Icon::Terminal).size(Size::Sm);
+            actions.push(match a.on_put.clone() {
+                Ok(m) => put.on_press(m).into(),
+                Err(why) => tip(put, why, Position::Top),
+            });
             // Wide (the Ask bar): what it does at the left, the actions at
             // the right, on one band. Narrow (a panel card): stacked.
             let foot: Element<'a, M> = if wide {
@@ -159,7 +160,7 @@ pub enum AskState<'a, M> {
     /// The command came back.
     Answer(CommandAnswer<'a, M>),
     /// It failed: the error's own sentence, and a way to try again.
-    Failed { message: &'a str, on_retry: M },
+    Failed { message: Cow<'a, str>, on_retry: M },
     /// A cloud model is set and previews are on: what will be sent, and
     /// where, before anything goes.
     Preview {
@@ -176,6 +177,8 @@ pub struct AskBar<'a, M> {
     pub id: &'static str,
     /// Seconds on the app's clock, for the progress line and "Thinking".
     pub t: f32,
+    /// It has the keyboard, not the terminal above it.
+    pub focused: bool,
     pub query: &'a str,
     pub state: AskState<'a, M>,
     pub on_input: Box<dyn Fn(String) -> M + 'a>,
@@ -188,10 +191,11 @@ pub struct AskBar<'a, M> {
 impl<'a, M: Clone + 'a> AskBar<'a, M> {
     pub fn view(self, theme: &Theme) -> Element<'a, M> {
         let a = self;
-        let typing = matches!(a.state, AskState::Typing { .. });
+        // A request that failed keeps its field, to reword it.
+        let typing = matches!(a.state, AskState::Typing { .. } | AskState::Failed { .. });
         let busy = matches!(a.state, AskState::Thinking { .. });
         let ready = !a.query.trim().is_empty();
-        // While typing, the field; once sent, the request as plain text,
+        // While typing, the field; while sent, the request as plain text,
         // so it never reads as a placeholder.
         let request: Element<'a, M> = if typing {
             super::touched(
@@ -263,7 +267,7 @@ impl<'a, M: Clone + 'a> AskBar<'a, M> {
             }
         }
         head = head.push(close(a.on_close));
-        ai_block(a.t, typing, busy, head, body)
+        ai_block(a.t, typing && a.focused, busy, head, body)
     }
 }
 
@@ -280,7 +284,7 @@ fn close<'a, M: Clone + 'a>(on_close: M) -> Element<'a, M> {
 }
 
 /// An error's own sentence and Try again.
-fn failure<'a, M: Clone + 'a>(message: &'a str, on_retry: M) -> Element<'a, M> {
+fn failure<'a, M: Clone + 'a>(message: Cow<'a, str>, on_retry: M) -> Element<'a, M> {
     row![
         Icon::Warning.view(tokens::icon::SM, TextClass::Tone(Tone::Danger)),
         typography::small(message)
@@ -351,6 +355,15 @@ impl CardKind {
     }
 }
 
+/// What an exchange is about, for the chip on its first line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardAbout<'a> {
+    /// The command that failed.
+    Command(&'a str),
+    /// How much was selected ("4 lines of output").
+    Output(&'a str),
+}
+
 /// Where an exchange's answer stands.
 pub enum CardBody<'a, M> {
     /// Before sending to a cloud model: the exact text, and its counts.
@@ -383,7 +396,7 @@ pub enum CardBody<'a, M> {
         command: CommandAnswer<'a, M>,
     },
     Failed {
-        message: &'a str,
+        message: Cow<'a, str>,
         on_retry: M,
     },
     /// The session closed before the answer came.
@@ -395,9 +408,7 @@ pub enum CardBody<'a, M> {
 pub struct Exchange<'a, M> {
     pub kind: CardKind,
     pub t: f32,
-    /// What it is about, for the chip: the failed command, or how much
-    /// was selected ("4 lines of output").
-    pub about: &'a str,
+    pub about: CardAbout<'a>,
     /// Where the answer comes from ("On this Mac").
     pub source: &'a str,
     /// Said when the text was cut to fit ("Only the last 120 lines were
@@ -495,7 +506,12 @@ impl<'a, M: Clone + 'a> Exchange<'a, M> {
         };
         let mut head = row![
             typography::label(self.kind.request()).class(TextClass::Primary),
-            attached(self.about, self.kind == CardKind::Fix),
+            match self.about {
+                CardAbout::Command(c) => {
+                    attached(crate::format::middle_ellipsis(c, tokens::ai::CHIP), true)
+                }
+                CardAbout::Output(n) => attached(n.to_owned(), false),
+            },
             space::horizontal(),
         ]
         .spacing(tokens::space::SM)

@@ -139,6 +139,11 @@ impl<'a, M: Clone + 'a> From<TextField<'a, M>> for Element<'a, M> {
         } else {
             tokens::inset::FIELD
         });
+        if f.bare {
+            // No box of its own: its words start where the plain text it
+            // gives way to does.
+            padding = padding.horizontal(0.0);
+        }
         if f.reveal.is_some() {
             // Room for the eye at the end, so text never runs under it.
             padding.right += tokens::control::XS;

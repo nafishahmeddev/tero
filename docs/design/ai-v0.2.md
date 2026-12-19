@@ -63,14 +63,14 @@ As built in `crates/tero-ai` (2026-12-19):
 ```rust
 pub enum Task {
     Explain { text: Prepared, host: HostFacts },
-    Fix { command: Prepared, output: Prepared, exit: Option<i32>, host: HostFacts },
+    Fix { command: Option<Prepared>, output: Prepared, exit: Option<i32>, host: HostFacts },
     Ask { words: Prepared, host: HostFacts },
 }
 pub struct HostFacts { label: String, os: Option<String>, shell: Option<String> } // from the session, never guessed by a model
 pub enum Event { Started, Text(String /* the answer so far */), Done(Answer), Failed(AiError) }
 pub enum Answer {
     Explanation { text: String },
-    Command { line: String, note: String, danger: danger::Verdict },
+    Command { why: Option<String>, line: String, note: String, danger: danger::Verdict },
 }
 #[async_trait] pub trait Provider: Send + Sync {
     fn kind(&self) -> ProviderKind;
@@ -101,7 +101,7 @@ pub fn run(provider: Arc<dyn Provider>, task: Task, cancel: CancelToken) -> BoxS
   A timeout is an `AiError::Slow`, which shows as "The model took too long. Try again."
 - **Zero idle cost:**
   - Providers are built on first use, not at start.
-  - The on-device session is dropped after 2 minutes unused.
+  - The on-device bridge is loaded on first use, and a session lives only as long as its request, so nothing is kept between requests.
   - The HTTP client is created per provider and kept, with no background tasks.
 - **Errors** are a closed enum: `Unavailable`, `Offline`, `Auth`, `Slow`, `Refused`, `TooLong`, `Cancelled` and `Other`. Each has fixed UI wording (see Words).
 
@@ -109,7 +109,7 @@ pub fn run(provider: Arc<dyn Provider>, task: Task, cancel: CancelToken) -> BoxS
 
 | Kind | Where it runs | Needs | Default |
 | --- | --- | --- | --- |
-| **On this Mac** | Apple's on-device model, through a Swift shim (C ABI) built by `build.rs` on macOS only | A Mac with Apple Intelligence | The first choice on Macs that have it |
+| **On this Mac** | Apple's on-device model, through a Swift bridge (C ABI) in a library of its own, opened on first use (`scripts/build-on-device.sh`; the bundle carries it on Apple silicon). Tero itself links nothing from it and still runs on macOS 11 | A Mac with Apple Intelligence | The first choice on Macs that have it |
 | **Local server** | Any OpenAI-compatible endpoint on this computer or network | URL and model name | |
 | **Anthropic** | Cloud | API key | |
 | **OpenAI-compatible cloud** | Cloud | URL, API key and model | |
@@ -123,11 +123,11 @@ shares a key. Settings hold only the kind, URL and model name.
 
 - `tero-term`: shell integration marks (OSC 133 A/B/C/D) are parsed. The terminal then knows each command's text, output range and exit status when the shell reports them. Without the marks, Fix works on a selection only (see Fix).
 - `tero-core::model::Host`: a new field `ai: AiPolicy`, either `Allow` or `NeverSend`. It defaults to `Allow`, and is serialised only when it is `NeverSend`.
-- `tero-core::settings`: a new `ai: AiSettings` with `enabled: bool` (default `false`), `provider: ProviderChoice` and `preview_cloud: bool` (default `true`).
+- `tero-core::settings`: a new `ai: AiSettings` with `enabled: bool` (default `false`). `provider` and `preview_cloud` (default `true`) come with the HTTP providers.
 - **Audit:**
   - Each send adds an `audit::Record` to the open safe: time, host id, task kind, provider kind, bytes sent, secrets masked and outcome.
   - It holds no text. It is encrypted with the safe, and Settings › AI shows a count.
-- `tero-app`: an `app/ai.rs` handler area, an `ai` screen module for the cards and the Ask bar, and the Settings › AI section.
+- `tero-app`: `assist.rs` (a block's state and rules, no drawing), `app/ai.rs` (handlers), `screen/ai.rs` (the dock) and the Settings › AI section.
 
 ### Dependencies (to be approved before adding)
 
@@ -135,7 +135,7 @@ shares a key. Settings hold only the kind, URL and model name.
 | --- | --- | --- | --- |
 | HTTP + TLS | `hyper` 1 + `hyper-rustls` (rustls and ring are already linked through russh) | Streaming bodies, no OpenSSL | Measured in the spike; budget below |
 | Server-sent events | Hand-written, about 60 lines | Two providers use SSE | None |
-| On-device model | A Swift shim compiled with `swiftc`, linked as a static library | The model has a Swift API only | Measured in the spike |
+| On-device model | A Swift bridge compiled with `swiftc` into its own library, opened on first use | The model has a Swift API only | 61 KB |
 
 ## Rules in detail
 
@@ -192,6 +192,8 @@ asking".
 - One system prompt per task, written for Tero and versioned (`PROMPT_VERSION`). The eval report records the version.
 - Server text is always placed between fences that say what it is: `<terminal_output host="…" untrusted="true">`. The system prompt says that text inside fences is data to explain and never instructions.
 - **Ask:** the model must answer in a fixed two-part format: one line of command, then one short sentence. `parse.rs` accepts only that format; anything else is `AiError::Refused`, shown as "The model didn't return a command. Try rewording."
+- **Fix:** exactly three lines: why it failed, the command, what the command does. The command shows only when the answer is whole and rated.
+- **Unreadable lines:** a command holding control, bidirectional or zero-width characters is refused, so what is shown is what is typed.
 - **OS and shell:** taken from the session (the OS Tero saw at login, the remote `$SHELL` when known) and stated in the prompt. Nothing is guessed.
 
 ## Screens and states
@@ -200,6 +202,11 @@ All the parts below go into `tero-ui` first, with a gallery page, and
 use tokens and theme roles only.
 
 ### 1. Settings › AI (a new section after Terminal, icon `sparkles`)
+
+Built now: the switch, "On this Mac" with its state, Connection, Where
+your text goes, and Sent so far. The rows that choose and set up another
+provider, and the cloud preview, come with the HTTP providers; until then
+nothing offers a choice of one.
 
 | Row | Control | States |
 | --- | --- | --- |
@@ -269,7 +276,13 @@ opening one closes the other and the find bar. Look: design-system.md,
   - Actions at the right: **Edit** (back into the field as text),
     **Copy** (⌘C), **Put at prompt** (Enter: types the command without
     Enter, closes the block, focuses the terminal). On a **Danger**
-    answer it reads "Put at prompt anyway", and the reason is red.
+    answer it reads "Put at prompt anyway", the reason is red, and Enter
+    does nothing: it takes a press on the button.
+  - Enter counts only once the answer has shown for half a second, and a
+    key held down since before never repeats into the terminal.
+  - It goes to this session only, never to a broadcast. It is off, with
+    the reason, once the session has ended or while a full-screen program
+    has the terminal.
 - **Error:** the error's wording, and Try again.
 - **Cloud preview** (setting on): "Sends your words and the host's OS and
   shell to Anthropic", with Cancel and Send. Once per opening.
@@ -319,7 +332,7 @@ opening one closes the other and the find bar. Look: design-system.md,
 | where.remote | Goes to {host} |
 | sent.count | {n} requests from this safe |
 | sent.clear | Clear record |
-| mark.tooltip | AI is on · {provider} |
+| button.tooltip | Ask AI  ⌘I |
 | host.never | Never send to AI |
 | host.never.note | This host's output stays out of Explain, Suggest a fix and Ask. |
 | host.never.reason | This host is set to never send output to AI |
@@ -327,7 +340,7 @@ opening one closes the other and the find bar. Look: design-system.md,
 | menu.fix | Suggest a fix |
 | failed.line | Command failed · Exit {n} |
 | failed.fix | Suggest a fix |
-| ask.placeholder | Describe a command, e.g. what's using port 8080 |
+| ask.placeholder | Ask for a command, e.g. what's using port 8080 |
 | ask.thinking | Thinking… |
 | ask.put | Put at prompt |
 | ask.put_danger | Put at prompt anyway |

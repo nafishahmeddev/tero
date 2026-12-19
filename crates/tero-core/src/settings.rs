@@ -53,11 +53,19 @@ impl Default for TerminalSettings {
     }
 }
 
+/// AI assistance: off until it is switched on.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiSettings {
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
     pub terminal: TerminalSettings,
+    pub ai: AiSettings,
     /// Every safe this computer knows, and the one open last.
     pub shelf: crate::safe::shelf::Shelf,
 }
@@ -96,6 +104,13 @@ mod tests {
     }
 
     #[test]
+    fn ai_is_off_until_switched_on() {
+        assert!(!Settings::default().ai.enabled);
+        let old: Settings = serde_json::from_str(r#"{"appearance":"day"}"#).unwrap();
+        assert!(!old.ai.enabled);
+    }
+
+    #[test]
     fn appearance_follows_the_system_only_when_asked() {
         assert!(Appearance::System.is_dark(true));
         assert!(!Appearance::System.is_dark(false));
@@ -120,6 +135,7 @@ mod tests {
                 },
                 ..TerminalSettings::default()
             },
+            ai: AiSettings { enabled: true },
             shelf: crate::safe::shelf::Shelf {
                 current: Some(uuid::Uuid::new_v4()),
                 ..Default::default()

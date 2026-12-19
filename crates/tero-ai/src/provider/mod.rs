@@ -3,6 +3,8 @@
 //! is [`crate::run`]'s, so every provider keeps the same rules.
 
 pub mod fake;
+#[cfg(target_os = "macos")]
+pub mod on_device;
 
 use crate::AiError;
 use crate::prompt::Prompt;
@@ -79,6 +81,38 @@ impl CancelToken {
     }
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Whether this kind of computer can have a model of its own. Whether it
+/// has one is [`Provider::availability`]'s to say.
+pub const HAS_SYSTEM_MODEL: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+/// The model AI uses on this computer: the system's own, where there is
+/// one. Making it loads nothing; the first question to it does.
+pub fn system() -> Arc<dyn Provider> {
+    #[cfg(target_os = "macos")]
+    return Arc::new(on_device::OnDevice);
+    #[cfg(not(target_os = "macos"))]
+    Arc::new(NoModel)
+}
+
+/// Stands in on a system that has no model of its own.
+#[cfg(not(target_os = "macos"))]
+struct NoModel;
+
+#[cfg(not(target_os = "macos"))]
+#[async_trait::async_trait]
+impl Provider for NoModel {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::OnDevice
+    }
+    async fn availability(&self) -> Availability {
+        Availability::Unavailable(Unready::NotSupported)
+    }
+    fn generate(&self, _: Prompt) -> BoxStream<'static, Result<String, AiError>> {
+        use futures::StreamExt;
+        futures::stream::iter([Err(AiError::Unavailable)]).boxed()
     }
 }
 

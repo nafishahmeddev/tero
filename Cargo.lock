@@ -4590,6 +4590,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation 0.2.2",
  "png",
+ "tero-ai",
  "tero-core",
  "tero-term",
  "tero-ui",
@@ -4606,6 +4607,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures",
+ "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4631,6 +4633,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tero-ai",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

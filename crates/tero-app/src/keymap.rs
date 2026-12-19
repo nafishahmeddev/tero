@@ -234,6 +234,8 @@ pub enum Action {
     Settings,
     /// In a terminal: find in its output. Elsewhere: the page's search.
     Find,
+    /// Ask AI for a command, in the session in front.
+    Ask,
     Copy,
     Paste,
     SelectAll,
@@ -445,6 +447,13 @@ pub const BINDINGS: &[Binding] = &[
         scope: Scope::App,
         mac: &[ch('f', M::CMD)],
         other: &[ch('f', M::CTRL_SHIFT)],
+    },
+    Binding {
+        action: Action::Ask,
+        name: "Ask AI",
+        scope: Scope::App,
+        mac: &[ch('i', M::CMD)],
+        other: &[ch('i', M::CTRL_SHIFT)],
     },
     Binding {
         action: Action::FindStep(true),
@@ -666,6 +675,7 @@ fn char_cap(c: char) -> &'static str {
         ('f', "F"),
         ('g', "G"),
         ('h', "H"),
+        ('i', "I"),
         ('k', "K"),
         ('l', "L"),
         ('m', "M"),

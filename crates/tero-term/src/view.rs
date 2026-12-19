@@ -45,6 +45,7 @@ pub struct TerminalView<'a, M> {
     on_resize: Box<dyn Fn(u16, u16) -> M + 'a>,
     on_scroll: Option<Box<dyn Fn(i32) -> M + 'a>>,
     on_select: Option<Box<dyn Fn(Select) -> M + 'a>>,
+    on_menu: Option<Box<dyn Fn(Point) -> M + 'a>>,
     /// Keys the terminal leaves to the app (its shortcuts).
     leaves: Leaves<'a>,
     /// Option/Alt sends Esc before the key (Meta). Off: Option types
@@ -67,6 +68,7 @@ impl<'a, M> TerminalView<'a, M> {
             on_resize: Box::new(on_resize),
             on_scroll: None,
             on_select: None,
+            on_menu: None,
             leaves: Box::new(|_, m| m.logo() || (m.control() && m.shift())),
             alt_is_meta: true,
         }
@@ -114,6 +116,12 @@ impl<'a, M> TerminalView<'a, M> {
         self
     }
 
+    /// Right-click opens a menu at the pointer (window coordinates).
+    pub fn on_menu(mut self, f: impl Fn(Point) -> M + 'a) -> Self {
+        self.on_menu = Some(Box::new(f));
+        self
+    }
+
     /// The cell under `position`, clamped to the grid, and whether the
     /// pointer is on its right half.
     fn cell_at(&self, bounds: Rectangle, cell: Size, position: Point) -> (u16, u16, bool) {
@@ -146,6 +154,9 @@ struct State {
     /// Left button held after a press inside the terminal.
     dragging: bool,
     last_click: Option<mouse::Click>,
+    /// The key held down was pressed while this terminal had the
+    /// keyboard. Only then does it repeat here.
+    pressed_here: bool,
 }
 
 fn measure(renderer: &Renderer, m: Metrics) -> Size {
@@ -229,8 +240,22 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 key,
                 modifiers,
                 text,
+                repeat,
                 ..
-            }) if self.focused => {
+            }) => {
+                // A key held since before the keyboard came here (Return
+                // on a button that put a command at the prompt) is not
+                // typed: its repeats would run the command.
+                if !repeat {
+                    state.pressed_here = self.focused;
+                }
+                if !self.focused {
+                    return;
+                }
+                if !state.pressed_here {
+                    shell.capture_event();
+                    return;
+                }
                 // Shortcuts are the app's: not typed, not taken.
                 if (self.leaves)(key, *modifiers) {
                     return;
@@ -268,6 +293,14 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                     kind,
                 }));
                 shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if let (Some(on_menu), Some(position)) =
+                    (&self.on_menu, cursor.position_over(bounds))
+                {
+                    shell.publish(on_menu(position));
+                    shell.capture_event();
+                }
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
                 if let Some(on_select) = &self.on_select {
@@ -513,15 +546,20 @@ impl Run {
         let x = origin.x + self.start_col as f32 * cell.width;
         let y = origin.y + self.row as f32 * cell.height;
         let width = (self.end_col - self.start_col) as f32 * cell.width;
-        if let Some(bg) = self.style.bg {
+        let fill = Rectangle {
+            x,
+            y,
+            width,
+            height: cell.height,
+        };
+        // Kept inside, as the text is: until the shell hears of a new
+        // size, the grid can be larger than the view.
+        if let Some(bg) = self.style.bg
+            && let Some(fill) = fill.intersection(&clip)
+        {
             renderer.fill_quad(
                 Quad {
-                    bounds: Rectangle {
-                        x,
-                        y,
-                        width,
-                        height: cell.height,
-                    },
+                    bounds: fill,
                     snap: true,
                     ..Quad::default()
                 },

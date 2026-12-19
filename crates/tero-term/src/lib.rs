@@ -11,8 +11,10 @@
 
 mod colors;
 mod input;
+mod marks;
 mod model;
 mod view;
 
+pub use marks::Failure;
 pub use model::{Cursor, Options, Output, Select, SelectKind, Terminal};
 pub use view::TerminalView;

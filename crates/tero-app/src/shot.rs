@@ -6,8 +6,12 @@
 //! `TERO_SHOT_REMOTE_DIR` names a folder; a local `release.tar.gz` in
 //! `$HOME` is uploaded to show a transfer). Demo runs set `HOME` to the
 //! profile's `home/` (see `scripts/demo-profile.sh`), so no real files
-//! show.
-use crate::app::{App, MenuFor, Message, SafeForm, SafeMessage, Screen, SplitTo, WorkspaceMessage};
+//! show. `TERO_SHOT_FROM=<step>` starts the script there: 72 connects to a
+//! demo host of its own, for the find bar and the AI screens.
+use crate::app::{
+    AiMessage, AiOn, App, MenuFor, Message, SafeForm, SafeMessage, Screen, SplitTo,
+    WorkspaceMessage,
+};
 use crate::look::LookEdit;
 use crate::screen::files::{self, Location, Side};
 use crate::screen::sessions::SideTab;
@@ -16,7 +20,11 @@ use crate::session;
 use iced::widget::pane_grid;
 use iced::{Task, window};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+use tero_ai::prompt::Prompt;
+use tero_ai::provider::fake::{Fake, Script};
+use tero_ai::{Provider, TaskKind};
 use tero_core::settings::Appearance;
 use tero_ui::headless::Scrolled;
 
@@ -53,7 +61,10 @@ impl Shooter {
         };
         Some(Self {
             dir,
-            step: 0,
+            step: std::env::var("TERO_SHOT_FROM")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             sizes,
             canvas,
         })
@@ -634,7 +645,14 @@ fn script(
         // A demo session of its own, so the find bar never shows a local
         // shell.
         72 => match target {
-            Some(h) => (vec![Message::Hosts(hosts::Message::Connect(h))], 3000, None),
+            Some(h) => (
+                vec![
+                    look(Appearance::System),
+                    Message::Hosts(hosts::Message::Connect(h)),
+                ],
+                3000,
+                None,
+            ),
             None => (vec![], 0, None),
         },
         73 => match (target, app.active_id()) {
@@ -652,8 +670,162 @@ fn script(
             Some(id) => (vec![Message::Session(id, session::Message::Find(session::Find::Close))], 0, None),
             None => (vec![], 0, None),
         },
+        // AI, answered by the demo model.
+        75 => match app.active_id() {
+            Some(id) => (
+                vec![
+                    Message::Settings(settings::Message::Assist(true)),
+                    Message::SideTab(SideTab::Host),
+                    Message::ToggleSidePanel,
+                    printed(id, FAILED_RUN),
+                ],
+                600,
+                Some("ai-failed"),
+            ),
+            None => (vec![], 0, None),
+        },
+        76 => (ai(app, AiMessage::FixFailed), 1400, Some("ai-fix-working")),
+        77 => (vec![], 5000, Some("ai-fix")),
+        78 => (
+            [block(app, AiOn::Close), vec![Message::Ai(AiMessage::Ask)]].concat(),
+            500,
+            Some("ai-ask"),
+        ),
+        79 => (block(app, AiOn::Pick("What's using port 8080?")), 350, Some("ai-asking")),
+        80 => (vec![], 4000, Some("ai-answer")),
+        81 => (
+            [block(app, AiOn::Edit), block(app, AiOn::Pick("Free up disk space"))].concat(),
+            4000,
+            Some("ai-answer-danger"),
+        ),
+        82 => match app.active_id() {
+            Some(id) => (
+                [
+                    block(app, AiOn::Close),
+                    vec![
+                        Message::Session(id, session::Message::SelectAll),
+                        Message::Ai(AiMessage::Selected(id, TaskKind::Explain)),
+                    ],
+                ]
+                .concat(),
+                2200,
+                Some("ai-explain-working"),
+            ),
+            None => (vec![], 0, None),
+        },
+        83 => (vec![], 5000, Some("ai-explain")),
+        84 => match app.active_id() {
+            Some(id) => (
+                [
+                    block(app, AiOn::Close),
+                    vec![Message::Session(id, session::Message::SelectAll), Message::OpenMenu(MenuFor::Terminal(id), iced::Point::new(620.0, 320.0))],
+                ]
+                .concat(),
+                300,
+                Some("terminal-menu"),
+            ),
+            None => (vec![], 0, None),
+        },
+        85 => (
+            vec![
+                Message::CloseMenu,
+                Message::Settings(settings::Message::Open),
+                Message::Settings(settings::Message::Section(settings::Section::Ai)),
+                Message::Settings(settings::Message::Ai(settings::AiAction::Test)),
+            ],
+            1500,
+            Some("settings-ai"),
+        ),
+        86 => (
+            vec![Message::Settings(settings::Message::Assist(false))],
+            300,
+            Some("settings-ai-off"),
+        ),
+        87 => (
+            [
+                vec![
+                    Message::Settings(settings::Message::Assist(true)),
+                    Message::Settings(settings::Message::Close),
+                    Message::Navigate(Screen::Hosts),
+                ],
+                target
+                    .map(|h| {
+                        vec![
+                            Message::Hosts(hosts::Message::Edit(h)),
+                            Message::Editor(editor::Message::NeverSend(true)),
+                        ]
+                    })
+                    .unwrap_or_default(),
+            ]
+            .concat(),
+            400,
+            Some("editor-ai-end"),
+        ),
+        88 => (
+            vec![
+                Message::Editor(editor::Message::Close),
+                Message::Navigate(Screen::Sessions),
+            ],
+            400,
+            Some("ai-never"),
+        ),
         _ => return None,
     })
+}
+
+/// What a failed command prints, as a shell that marks its commands
+/// sends it.
+const FAILED_RUN: &str = "\x1b[2J\x1b[H\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07\
+sudo systemctl restart ngnix\r\n\x1b]133;C\x07\
+Failed to restart ngnix.service: Unit ngnix.service not found.\r\n\x1b]133;D;5\x07\
+\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07";
+
+/// `text` arriving in session `id`, as from its server.
+fn printed(id: session::SessionId, text: &str) -> Message {
+    Message::Session(
+        id,
+        session::Message::Shell(tero_core::shell::ShellEvent::Output(text.into())),
+    )
+}
+
+/// An AI message to the session in front.
+fn ai(app: &App, m: fn(session::SessionId) -> AiMessage) -> Vec<Message> {
+    app.active_id()
+        .map(|id| Message::Ai(m(id)))
+        .into_iter()
+        .collect()
+}
+
+/// Something done to the AI block of the session in front.
+fn block(app: &App, on: AiOn) -> Vec<Message> {
+    app.active_id()
+        .map(|id| Message::Ai(AiMessage::Block(id, on)))
+        .into_iter()
+        .collect()
+}
+
+/// The model of a screenshot run: written answers, at a model's pace.
+pub fn demo_model() -> Arc<dyn Provider> {
+    Arc::new(Fake::new(Script::By {
+        answer: demo_answer,
+        gap: Duration::from_millis(60),
+    }))
+}
+
+fn demo_answer(p: &Prompt) -> String {
+    let asked = |words: &str| p.user.contains(words);
+    if asked("Request: What's using port 8080?") {
+        "sudo ss -ltnp 'sport = :8080'\nLists the program listening on port 8080."
+    } else if asked("Request: Free up disk space") {
+        "sudo rm -rf /var/cache/apt/archives\nDeletes every downloaded package file."
+    } else if asked("Request:") {
+        "pwd\nPrints the folder you are in."
+    } else if asked("Explain this:") {
+        "`systemctl` was asked to restart a service named `ngnix`, and this server has none by that name.\n\nThe web server's unit is `nginx`. Nothing was changed: the running service was not touched."
+    } else {
+        "The service is called nginx; \"ngnix\" swaps two letters, so systemd found no unit by that name.\nsudo systemctl restart nginx\nRestarts the nginx web server."
+    }
+    .to_owned()
 }
 
 /// Demo sessions the many-tabs capture adds to the tabs open.

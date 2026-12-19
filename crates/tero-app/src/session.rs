@@ -1,4 +1,5 @@
 //! One terminal tab and its connection lifecycle.
+use crate::assist::Block;
 use crate::net::{ConnectError, Step, Transport};
 use iced::Task;
 use std::time::Instant;
@@ -120,6 +121,8 @@ pub struct Session {
     pub zoom: i8,
     /// The find bar, while open.
     pub find: Option<Finding>,
+    /// The AI block docked under the terminal, while open.
+    pub ai: Option<Block>,
 }
 
 impl Session {
@@ -148,6 +151,7 @@ impl Session {
             tunnels,
             zoom: 0,
             find: None,
+            ai: None,
         }
     }
 
@@ -179,15 +183,30 @@ impl Session {
     }
 
     /// Whether its terminal takes typing when it is the pane in front:
-    /// live, and the find bar's field (if open) not holding the keyboard.
+    /// live, and neither the find bar's field nor the AI block holding
+    /// the keyboard.
     pub fn takes_keys(&self) -> bool {
-        self.is_live() && !self.find.as_ref().is_some_and(|f| f.typing)
+        self.is_live()
+            && !self.find.as_ref().is_some_and(|f| f.typing)
+            && !self.ai.as_ref().is_some_and(|b| b.keyboard)
+    }
+
+    /// The terminal takes the keyboard back from what is docked with it.
+    pub fn give_keys(&mut self) {
+        if let Some(f) = &mut self.find {
+            f.typing = false;
+        }
+        if let Some(b) = &mut self.ai {
+            b.keyboard = false;
+        }
     }
 
     /// Reset for a reconnect attempt.
     pub fn restart(&mut self) {
         self.status = Status::Connecting;
         self.link = None;
+        self.ai = None;
+        self.terminal.dismiss_failed();
         self.steps.clear();
         self.started = Instant::now();
     }
@@ -267,6 +286,9 @@ impl Session {
             Message::Shell(ShellEvent::Exit(code)) => {
                 self.status = Status::Closed(code);
                 self.link = None;
+                // An answer already here stays to read; one on its way
+                // will not come.
+                self.ai = self.ai.take().and_then(Block::session_closed);
             }
             Message::Input(bytes) => {
                 self.terminal.select(Select::Clear);
@@ -308,10 +330,8 @@ impl Session {
             Message::Find(f) => self.on_find(f),
             Message::Select(change) => {
                 // A press in the terminal gives it the keyboard back.
-                if matches!(change, Select::Start { .. })
-                    && let Some(f) = &mut self.find
-                {
-                    f.typing = false;
+                if matches!(change, Select::Start { .. }) {
+                    self.give_keys();
                 }
                 self.terminal.select(change);
             }

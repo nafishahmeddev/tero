@@ -1,7 +1,8 @@
 //! Session tabs: each tab is a workspace of one or more split panes.
 use super::connecting;
-use crate::app::{LOCAL_LABEL, MenuFor, Message, SplitTo};
-use crate::keymap::{self, Platform};
+use crate::app::{AiMessage, LOCAL_LABEL, MenuFor, Message, SplitTo};
+use crate::assist::{self, Use};
+use crate::keymap::{self, Action, Platform};
 use crate::look;
 use crate::net::Transport;
 use crate::screen::{appearance, settings};
@@ -19,10 +20,10 @@ use tero_term::TerminalView;
 use tero_ui::components::{
     Button, ChallengeCard, ChromeTab, FindBar, Hop, HostKeyCard, ListRow, MenuEntry, MenuItem,
     PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop, TileSize, button_row,
-    centered_scroll, challenge_card, chrome_toggle, code_block, empty_state, field_row, field_rows,
-    form_card, host_key_card, pane_frame, pane_header, pane_switcher, panel_disclosure,
-    panel_section, panel_title, route, scroll, search_field, secret_card, side_panel, status,
-    steps, tile, tip, typography,
+    centered_scroll, challenge_card, chrome_toggle, chrome_unavailable, code_block, empty_state,
+    field_row, field_rows, form_card, host_key_card, pane_frame, pane_header, pane_switcher,
+    panel_disclosure, panel_section, panel_title, route, scroll, search_field, secret_card,
+    side_panel, status, steps, tile, tip, typography,
 };
 use tero_ui::drag::{self, Zone, Zones};
 use tero_ui::style::{button::Class as Btn, container::Class as Box_, text::Class as TextClass};
@@ -48,6 +49,9 @@ pub struct Context<'a> {
     pub drag: Option<Dragged>,
     /// A question for one session, asked inside its pane.
     pub asking: Option<Asking<'a>>,
+    /// AI is switched on, and the clock its blocks move by.
+    pub ai_on: bool,
+    pub ai_t: f32,
 }
 
 /// A question a connecting session waits on, asked in its own pane
@@ -83,6 +87,11 @@ pub enum Question<'a> {
 }
 
 impl Context<'_> {
+    /// Whether session `s` may use AI.
+    fn ai_use(&self, s: &Session) -> Use {
+        assist::allowed(self.ai_on, s.host, self.safe)
+    }
+
     /// The active drag, if it may be dropped `at`: what a drop target
     /// there should light up for.
     fn accepts(&self, tabs: &Tabs, at: DropAt) -> Option<Dragged> {
@@ -223,6 +232,11 @@ pub fn tab_handle<'a>(
         .on_menu(move |p| Message::OpenMenu(MenuFor::Tab(id), p));
     container(handle).id(tab_mark(id)).into()
 }
+
+/// Ask AI in the title bar, by its layout id.
+pub const ASK_BUTTON: &str = "ask-ai";
+
+const NEVER_SENT: &str = "This host is set to never send output to AI";
 
 /// The find bar's field, to give it the keyboard when it opens.
 pub const FIND_FIELD: &str = "terminal-find";
@@ -436,6 +450,7 @@ fn pane_body<'a>(
             )
             .on_scroll(move |l| Message::Session(id, session::Message::Scroll(l)))
             .on_select(move |c| Message::Session(id, session::Message::Select(c)))
+            .on_menu(move |p| Message::OpenMenu(MenuFor::Terminal(id), p))
             .style(look::style(&shown, cx.theme))
             .leaves(|key, mods| keymap::taken_from_terminal(Platform::CURRENT, key, mods))
             .alt_is_meta(Platform::CURRENT == Platform::Other)
@@ -455,6 +470,9 @@ fn pane_body<'a>(
                 });
             }
             col = col.push(pane_frame(view, framed));
+            if let Some(d) = super::ai::dock(s, cx.ai_use(s), cx.ai_t, &pane_theme(s, cx)) {
+                col = col.push(d);
+            }
             if let Status::Closed(code) = s.status {
                 col = col.push(
                     row![
@@ -693,6 +711,34 @@ pub fn chrome_tools<'a>(tabs: &'a Tabs, cx: Context<'a>) -> Option<Element<'a, M
             tab.broadcast,
             Message::ToggleBroadcast,
         ));
+    }
+    if let Some(s) = tab
+        .focused()
+        .and_then(|id| cx.sessions.iter().find(|s| s.id == id))
+    {
+        match (cx.ai_use(s), s.is_live()) {
+            (Use::Off, _) => {}
+            (Use::Never, _) => {
+                r = r.push(chrome_unavailable(Icon::Sparkle, NEVER_SENT));
+            }
+            (Use::Allowed, false) => {
+                r = r.push(chrome_unavailable(
+                    Icon::Sparkle,
+                    "Ask AI works once the session is connected",
+                ));
+            }
+            (Use::Allowed, true) => {
+                r = r.push(
+                    container(chrome_toggle(
+                        Icon::Sparkle,
+                        "Ask AI  ⌘I",
+                        s.ai.is_some(),
+                        Message::Ai(AiMessage::Ask),
+                    ))
+                    .id(ASK_BUTTON),
+                );
+            }
+        }
     }
     r = r.push(chrome_toggle(
         Icon::SidePanel,
@@ -1112,11 +1158,8 @@ pub fn split_picker<'a>(
 }
 
 /// The context menu for a tab or a pane (other menus belong elsewhere).
-pub fn menu<'a>(
-    target: MenuFor,
-    tabs: &'a Tabs,
-    sessions: &'a [Session],
-) -> Option<Element<'a, Message>> {
+pub fn menu<'a>(target: MenuFor, tabs: &'a Tabs, cx: Context<'a>) -> Option<Element<'a, Message>> {
+    let sessions = cx.sessions;
     let pick = |m: Message| Message::FromMenu(Box::new(m));
     let split_items = |entries: &mut Vec<MenuEntry<'a, Message>>| {
         entries.push(
@@ -1179,6 +1222,46 @@ pub fn menu<'a>(
                     .on_press(pick(Message::CloseTab(tab)))
                     .into(),
             );
+        }
+        MenuFor::Terminal(s) => {
+            let s = sessions.iter().find(|x| x.id == s)?;
+            let keys = |mac: &'static [&'static str], other: &'static [&'static str]| {
+                match Platform::CURRENT {
+                    Platform::Mac => mac,
+                    Platform::Other => other,
+                }
+            };
+            let selected = s.terminal.selection_text().is_some();
+            let act = |a: Action| pick(Message::Action(a));
+            entries.push(
+                MenuItem::new(Icon::Copy, "Copy")
+                    .shortcut(keys(&["⌘", "C"], &["Ctrl", "Shift", "C"]))
+                    .on_press_maybe(selected.then(|| act(Action::Copy)))
+                    .into(),
+            );
+            entries.push(
+                MenuItem::new(Icon::Search, "Find")
+                    .shortcut(keys(&["⌘", "F"], &["Ctrl", "Shift", "F"]))
+                    .on_press(act(Action::Find))
+                    .into(),
+            );
+            let used = cx.ai_use(s);
+            if used != Use::Off && selected {
+                entries.push(MenuEntry::Separator);
+                for (label, kind) in [
+                    ("Explain", tero_ai::TaskKind::Explain),
+                    ("Suggest a fix", tero_ai::TaskKind::Fix),
+                ] {
+                    entries.push(
+                        MenuItem::new(Icon::Sparkle, label)
+                            .on_press_maybe(
+                                (used == Use::Allowed)
+                                    .then(|| pick(Message::Ai(AiMessage::Selected(s.id, kind)))),
+                            )
+                            .into(),
+                    );
+                }
+            }
         }
         MenuFor::Pane(s) => {
             let w = tabs.of_session(s)?;

@@ -13,6 +13,7 @@ name = "tero"
 path = "src/main.rs"
 
 [dependencies]
+tero-ai = { path = "../tero-ai" }
 tero-core = { path = "../tero-core" }
 tero-ui = { path = "../tero-ui" }
 tero-term = { path = "../tero-term" }
@@ -24,6 +25,9 @@ async-trait = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "std"] }
 png = "0.18"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The same AppKit bindings winit uses: a 52 pt title bar (see platform/macos.rs).

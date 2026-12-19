@@ -6,11 +6,12 @@ use crate::look::LookEdit;
 use iced::widget::{column, row, rule};
 use iced::{Length, alignment};
 use std::fmt;
+use tero_ai::AiPolicy;
 use tero_core::appearance::{LookOverride, TerminalLook};
 use tero_core::{Auth, Host, Safe};
 use tero_ui::components::{
-    Button, SidePane, TextField, TileSize, add_tags, form_section, inline_field, menu_button,
-    segmented, select, tag_input, tile, typography,
+    Button, SidePane, TextField, TileSize, add_tags, form_section, form_setting, inline_field,
+    menu_button, segmented, select, switch, tag_input, tile, typography,
 };
 use tero_ui::style::text::Class as TextClass;
 use tero_ui::{Element, Icon, Theme, Tone, tokens};
@@ -49,6 +50,8 @@ pub struct Form {
     pub page: Page,
     /// This host's own terminal look.
     pub appearance: LookOverride,
+    /// Whether its output may go to AI.
+    pub ai: AiPolicy,
     pub id: Option<Uuid>,
     pub label: String,
     pub hostname: String,
@@ -81,6 +84,8 @@ pub enum Message {
     RemoveTag(usize),
     Page(Page),
     Look(LookEdit),
+    /// Keep this host's output from AI, or let it go there.
+    NeverSend(bool),
     /// Save a new host; `connect` opens a session to it too.
     Create {
         connect: bool,
@@ -118,6 +123,7 @@ impl Form {
         Self {
             page: Page::Connection,
             appearance: LookOverride::default(),
+            ai: AiPolicy::Allow,
             id: None,
             label: String::new(),
             hostname: String::new(),
@@ -156,6 +162,7 @@ impl Form {
             tag_draft: String::new(),
             error: None,
             base: Some(h.clone()),
+            ai: h.ai,
         }
     }
 
@@ -203,6 +210,7 @@ impl Form {
         add_tags(&mut tags, &self.tag_draft);
         host.tags = tags;
         host.appearance = self.appearance.clone();
+        host.ai = self.ai;
         Ok(host)
     }
 }
@@ -238,6 +246,13 @@ pub fn update(form: &mut Form, msg: Message) -> Action {
         Message::Page(p) => {
             form.page = p;
             return Action::None;
+        }
+        Message::NeverSend(on) => {
+            form.ai = if on {
+                AiPolicy::NeverSend
+            } else {
+                AiPolicy::Allow
+            }
         }
         Message::Look(edit) => edit.apply_to(&mut form.appearance),
         Message::Close => return Action::Close,
@@ -463,6 +478,14 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe) -> Element<'a, Message> {
         select(jumps, selected_jump, Message::Jump).width(Length::Fill),
     );
     let mut sections = column![address, general, ssh, jump].spacing(tokens::form::GROUP_GAP);
+    sections = sections.push(form_section(
+        Some("AI"),
+        form_setting(
+            "Never send to AI",
+            Some("This host's output stays out of Explain, Suggest a fix and Ask."),
+            switch(form.ai == AiPolicy::NeverSend, Message::NeverSend),
+        ),
+    ));
     if let Some(base) = form.base.as_ref().filter(|h| !h.tunnels.is_empty()) {
         sections = sections.push(form_section(
             Some("Port forwarding"),

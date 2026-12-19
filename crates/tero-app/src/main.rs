@@ -7,6 +7,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 mod app;
+mod assist;
 mod design_lint;
 mod icon;
 mod keymap;

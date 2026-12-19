@@ -124,6 +124,7 @@ What's planned next is in [docs/backlog.md](docs/backlog.md), and changes are in
 
 | Crate | What it is |
 | --- | --- |
+| `crates/tero-ai` | AI rules with no UI: cleaning, secret masking, danger ratings, prompts and the on-device model. |
 | `crates/tero-core` | The engine, with no UI: safes, settings, SSH with jump chains, local shells, tunnels, SFTP, keychain and known hosts. |
 | `crates/tero-term` | Terminal emulator state and its iced widget. It knows nothing about SSH. |
 | `crates/tero-ui` | The design system for iced: tokens, the Night and Day themes, styles, components and icons. |

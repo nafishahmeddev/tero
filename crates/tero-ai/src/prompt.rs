@@ -5,7 +5,7 @@
 use crate::{HostFacts, Prepared, Task};
 
 /// Raised whenever a prompt's words change; eval reports record it.
-pub const PROMPT_VERSION: u32 = 1;
+pub const PROMPT_VERSION: u32 = 2;
 
 /// A prompt as two parts, as every provider takes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,9 +21,10 @@ const EXPLAIN: &str = "You explain terminal commands and their output to a perso
 Be brief and exact: say what it means and what matters, in at most five short sentences or bullet points. \
 Do not invent facts that are not in the text. Do not suggest running anything unless asked.";
 
-const FIX: &str = "A command failed on a server. Suggest one command that fixes the cause shown in its output, \
-for the system and shell given. Answer in exactly two lines: the command alone on the first line, \
-then one short sentence saying what it does. No other text, no code fences.";
+const FIX: &str = "A command failed on a server. Find the cause shown in its output and suggest one command that fixes it, \
+for the system and shell given. Answer in exactly three lines: first, in one or two short sentences, why it failed; \
+then the command alone on its own line; then one short sentence saying what that command does. \
+No other text, no labels, no code fences.";
 
 const ASK: &str = "Turn the person's request into one shell command for the system and shell given. \
 Answer in exactly two lines: the command alone on the first line, then one short sentence saying what it does. \
@@ -47,12 +48,15 @@ pub fn build(task: &Task) -> Prompt {
             host,
         } => {
             let exit = exit.map_or_else(|| "unknown".to_string(), |c| c.to_string());
+            let command = match command {
+                Some(c) => fence("command", host, c),
+                None => "The command is in the output, after the shell's prompt.".to_owned(),
+            };
             (
                 FIX,
                 format!(
-                    "{}\nExit status: {exit}\n{}\n{}",
+                    "{}\nExit status: {exit}\n{command}\n{}",
                     facts(host),
-                    fence("command", host, command),
                     fence("terminal_output", host, output)
                 ),
             )
@@ -138,7 +142,7 @@ mod tests {
     #[test]
     fn fix_sends_the_command_output_and_exit_status() {
         let p = build(&Task::Fix {
-            command: prepared("systemctl restart nginx"),
+            command: Some(prepared("systemctl restart nginx")),
             output: prepared("Job for nginx.service failed"),
             exit: Some(1),
             host: host(),
@@ -146,5 +150,21 @@ mod tests {
         assert!(p.user.contains("Exit status: 1"));
         assert!(p.user.contains("<command host="));
         assert!(p.user.contains("<terminal_output host="));
+        assert!(p.system.contains("exactly three lines"));
+    }
+
+    #[test]
+    fn a_fix_from_a_selection_says_where_the_command_is() {
+        let p = build(&Task::Fix {
+            command: None,
+            output: prepared("$ systemctl restart ngnix\nUnit ngnix.service not found."),
+            exit: None,
+            host: host(),
+        });
+        assert!(
+            p.user
+                .contains("Exit status: unknown\nThe command is in the output")
+        );
+        assert!(!p.user.contains("<command"));
     }
 }

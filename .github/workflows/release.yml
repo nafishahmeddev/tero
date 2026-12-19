@@ -102,6 +102,7 @@ jobs:
       - name: Build Tero.app
         env:
           TERO_BUNDLE_NAME: Tero-${{ steps.v.outputs.version }}-macos-${{ matrix.arch }}
+          TERO_NEEDS_ON_DEVICE: 1
         run: scripts/bundle-macos.sh ${{ matrix.target }}
       - name: Disk image
         run: |

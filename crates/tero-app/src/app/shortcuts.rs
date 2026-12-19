@@ -26,7 +26,13 @@ pub enum Shortcut {
 /// become [`Shortcut::Key`]; the rest are dropped here.
 pub(super) fn shortcut(event: keyboard::Event) -> Option<Message> {
     use keyboard::key::Named;
-    let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+    let keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        repeat,
+        ..
+    } = event
+    else {
         // A click on a host reads the keys held (⌘ and ⇧ add to the pick).
         return match event {
             keyboard::Event::ModifiersChanged(m) => {
@@ -39,6 +45,11 @@ pub(super) fn shortcut(event: keyboard::Event) -> Option<Message> {
         return Some(Message::Shortcut(Shortcut::Dismiss));
     }
     if key == keyboard::Key::Named(Named::Enter) && modifiers.is_empty() {
+        // Held down it acts once: what it did may have moved the
+        // keyboard to something it must not press.
+        if repeat {
+            return None;
+        }
         return Some(Message::Shortcut(Shortcut::Enter));
     }
     // Tab reaches here only when no field or terminal took it.
@@ -91,7 +102,7 @@ impl App {
             };
         }
         match s {
-            Shortcut::Enter => Task::none(),
+            Shortcut::Enter => self.return_on_block(),
             // A terminal types Esc (for the program in it); a field lets
             // go of the keyboard, and what holds the field closes too.
             Shortcut::EscapeTaken if self.typing_into().is_some() => Task::none(),
@@ -100,6 +111,12 @@ impl App {
                 let terminal = self.typing_into().is_some();
                 match keymap::resolve(Platform::CURRENT, chord, digit, terminal) {
                     Some(action) => self.on_action(action),
+                    // An answer is copied as a terminal's selection is.
+                    None if keymap::resolve(Platform::CURRENT, chord, digit, true)
+                        == Some(Action::Copy) =>
+                    {
+                        self.copy_from_block()
+                    }
                     None => Task::none(),
                 }
             }
@@ -115,7 +132,7 @@ impl App {
     }
 
     /// Esc: one layer at a time: what is in motion, then a menu, then
-    /// Settings, the find bar, a path being typed, a pick of hosts, the
+    /// Settings, the find bar, an AI block, a path being typed, a pick of hosts, the
     /// side pane.
     fn dismiss(&mut self) -> Task<Message> {
         // The top layer goes first, in the order the window stacks them:
@@ -140,6 +157,12 @@ impl App {
             .map(|s| s.id)
         {
             let _ = self.on_session(id, session::Message::Find(Find::Close));
+        } else if let Some(id) = self
+            .active_session()
+            .filter(|s| self.screen == Screen::Sessions && s.ai.is_some())
+            .map(|s| s.id)
+        {
+            return self.escape_block(id);
         } else if let Some(b) = self.sftp.as_mut().filter(|b| b.is_typing()) {
             let _ = b.update(crate::screen::files::Message::PathCancel);
         } else if self.screen == Screen::Hosts
@@ -214,6 +237,7 @@ impl App {
                     return iced::widget::operation::focus(hosts::QUICK_CONNECT);
                 }
             }
+            Action::Ask => return self.on_ai(super::AiMessage::Ask),
             Action::Copy => {
                 if let Some(text) = terminal
                     .and_then(|id| self.sessions.iter().find(|s| s.id == id))

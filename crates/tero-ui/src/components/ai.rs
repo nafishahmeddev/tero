@@ -189,7 +189,8 @@ pub(super) fn code_spans<'a>(theme: &Theme, para: &'a str) -> Vec<Span<'a, (), F
 /// What a request was about, as a quiet chip after it: the failed
 /// command (`command`, in the terminal font), or how much output was
 /// selected.
-pub fn attached<'a, M: 'a>(label: &'a str, command: bool) -> Element<'a, M> {
+pub fn attached<'a, M: 'a>(label: impl Into<String>, command: bool) -> Element<'a, M> {
+    let label = label.into();
     let words: Element<'a, M> = if command {
         typography::mono_small(label)
             .class(TextClass::Secondary)

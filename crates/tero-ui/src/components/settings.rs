@@ -12,6 +12,14 @@ pub fn setting_row<'a, M: 'a>(
     description: Option<&'a str>,
     control: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
+    row_of(title, description.map(Into::into), control.into())
+}
+
+fn row_of<'a, M: 'a>(
+    title: &'a str,
+    description: Option<std::borrow::Cow<'a, str>>,
+    control: Element<'a, M>,
+) -> Element<'a, M> {
     // A preference's name is regular weight; the card's title above
     // carries the emphasis.
     let mut label = column![typography::body(title).class(TextClass::Primary)]
@@ -20,17 +28,39 @@ pub fn setting_row<'a, M: 'a>(
     if let Some(d) = description {
         label = label.push(typography::small(d));
     }
-    row![label, control.into()]
+    row![label, control]
         .spacing(tokens::space::LG)
         .align_y(alignment::Vertical::Center)
         .padding(tokens::inset::SETTING_ROW)
         .into()
 }
 
+/// [`setting_row`] with a description made up as it is drawn.
+pub fn setting_row_text<'a, M: 'a>(
+    title: &'a str,
+    description: String,
+    control: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    row_of(title, Some(description.into()), control.into())
+}
+
 /// [`setting_row`] for a narrow pane (the host editor): the name and its
 /// control share the line, and the description runs under both, so a
 /// wide control never squeezes the name into a column of single words.
 pub fn compact_setting_row<'a, M: 'a>(
+    title: &'a str,
+    description: Option<&'a str>,
+    control: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    container(form_setting(title, description, control))
+        .padding(tokens::inset::SETTING_ROW)
+        .width(Length::Fill)
+        .into()
+}
+
+/// [`compact_setting_row`] alone in a [`form_section`](super::form_section),
+/// whose own padding and gap space it.
+pub fn form_setting<'a, M: 'a>(
     title: &'a str,
     description: Option<&'a str>,
     control: impl Into<Element<'a, M>>,
@@ -47,10 +77,7 @@ pub fn compact_setting_row<'a, M: 'a>(
     if let Some(d) = description {
         body = body.push(typography::small(d));
     }
-    container(body)
-        .padding(tokens::inset::SETTING_ROW)
-        .width(Length::Fill)
-        .into()
+    body.width(Length::Fill).into()
 }
 
 /// A card of [`setting_row`]s divided by hairlines, its title inside at
@@ -81,6 +108,11 @@ pub fn switch<'a, M: 'a>(on: bool, on_toggle: impl Fn(bool) -> M + 'a) -> Elemen
     super::reachable(toggler(on).on_toggle(on_toggle).size(tokens::size::SWITCH))
         .radius(tokens::radius::FULL)
         .into()
+}
+
+/// A [`switch`] that can't be changed now; its row says why.
+pub fn switch_off<'a, M: 'a>(on: bool) -> Element<'a, M> {
+    toggler(on).size(tokens::size::SWITCH).into()
 }
 
 /// `−  value  +` on one track, as a segmented control is: the buttons

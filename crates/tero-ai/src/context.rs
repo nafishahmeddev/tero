@@ -8,13 +8,21 @@ use crate::mask;
 
 /// Where a host stands on AI. Kept on the host; `Allow` unless the person
 /// chose otherwise.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AiPolicy {
     #[default]
     Allow,
     /// Nothing from this host is sent to any model, and its AI actions
     /// are off.
     NeverSend,
+}
+
+impl AiPolicy {
+    /// The default, which a saved host leaves unsaid.
+    pub fn is_allow(&self) -> bool {
+        *self == AiPolicy::Allow
+    }
 }
 
 /// What a piece of text is, which sets how much of it goes.
@@ -67,6 +75,19 @@ impl Prepared {
     /// How many lines the size cap left out.
     pub fn lines_left_out(&self) -> usize {
         self.lines_left_out
+    }
+    /// "Only the last 120 lines were sent.", when the text was cut.
+    pub fn cut_note(&self, source: Source) -> Option<String> {
+        if self.lines_left_out == 0 {
+            return None;
+        }
+        // The line that says what was left out is not one of them.
+        let sent = self.text.lines().count().saturating_sub(1);
+        Some(match source {
+            Source::Selection => format!("Only the first {sent} lines were sent."),
+            Source::Output => format!("Only the last {sent} lines were sent."),
+            Source::Line => "Only the start was sent.".to_owned(),
+        })
     }
     /// Bytes this sends.
     pub fn len(&self) -> usize {
@@ -133,5 +154,11 @@ mod tests {
         let p = prepare(&raw, Source::Output, AiPolicy::Allow).expect("prepared");
         assert_eq!(p.lines_left_out(), 10);
         assert!(p.text().ends_with("line 130"));
+        assert_eq!(
+            p.cut_note(Source::Output).as_deref(),
+            Some("Only the last 120 lines were sent.")
+        );
+        let whole = prepare("a\nb", Source::Output, AiPolicy::Allow).expect("prepared");
+        assert_eq!(whole.cut_note(Source::Output), None);
     }
 }

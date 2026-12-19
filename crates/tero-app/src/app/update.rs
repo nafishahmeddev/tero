@@ -102,6 +102,8 @@ impl App {
             Message::DismissToast(id) => self.dismiss_toast(id),
             Message::Tick => self.tick(),
             Message::Shortcut(s) => return self.on_shortcut(s),
+            Message::Action(a) => return self.on_action(a),
+            Message::Ai(msg) => return self.on_ai(msg),
             Message::Shot(ev) => return shot::update(self, ev),
         }
         Task::none()

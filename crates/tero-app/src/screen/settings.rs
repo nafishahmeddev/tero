@@ -1,17 +1,20 @@
 //! Settings: a dialog over the window, its sections at the left.
 //! Changes apply as they are made; there is nothing to save.
 use super::appearance;
-use crate::app::{SafeForm, SafeMessage};
+use crate::app::{AiTest, SafeForm, SafeMessage};
 use crate::look::LookEdit;
 use iced::alignment;
 use iced::widget::{column, container, row};
 use std::fmt;
+use tero_ai::Availability;
+use tero_ai::provider::Unready;
 use tero_core::safe::shelf::Shelf;
 use tero_core::settings::{Appearance, Settings, TerminalSettings};
 use tero_ui::components::{
-    Button, DialogSection, Size, badge, button_row, keycaps, large_dialog, segmented, select,
-    setting_row, settings_group, switch, typography,
+    Button, Destination, DialogSection, Size, badge, button_row, keycaps, large_dialog, segmented,
+    select, setting_row, setting_row_text, settings_group, status, switch, switch_off, typography,
 };
+use tero_ui::style::text::Class as TextClass;
 use tero_ui::{Element, Icon, Theme, Tone, tokens};
 
 /// Scheme cards per row in the dialog.
@@ -23,6 +26,7 @@ pub enum Section {
     #[default]
     General,
     Terminal,
+    Ai,
     Appearance,
     Shortcuts,
     Safes,
@@ -30,9 +34,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::General,
         Section::Terminal,
+        Section::Ai,
         Section::Appearance,
         Section::Shortcuts,
         Section::Safes,
@@ -43,6 +48,7 @@ impl Section {
         match self {
             Section::General => "General",
             Section::Terminal => "Terminal",
+            Section::Ai => "AI",
             Section::Appearance => "Appearance",
             Section::Shortcuts => "Shortcuts",
             Section::Safes => "Safes",
@@ -54,6 +60,7 @@ impl Section {
         match self {
             Section::General => Icon::Settings,
             Section::Terminal => Icon::Terminal,
+            Section::Ai => Icon::Sparkle,
             Section::Appearance => Icon::Palette,
             Section::Shortcuts => Icon::Command,
             Section::Safes => Icon::Safe,
@@ -65,6 +72,7 @@ impl Section {
         match self {
             Section::General => "How sessions behave, saved on this device",
             Section::Terminal => "Colours, font and cursor for every host",
+            Section::Ai => "Explain, fix and ask, with a model on this computer",
             Section::Appearance => "How Tero itself looks",
             Section::Shortcuts => "In the window, and in a terminal that has the keyboard",
             Section::Safes => "Where your hosts, keys and snippets are kept",
@@ -92,13 +100,26 @@ pub enum Message {
     Look(LookEdit),
     Scrollback(Scrollback),
     CopyOnSelect(bool),
+    /// Switch AI on or off.
+    Assist(bool),
+    Ai(AiAction),
     Reset,
+}
+
+/// Something Settings › AI asks the app to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiAction {
+    /// See whether the model answers, and how fast.
+    Test,
+    /// Forget the safe's record of requests.
+    ClearRecord,
 }
 
 pub enum Action {
     None,
     /// For the safes: the dialog closes first when a form opens beside it.
     Safe(SafeMessage),
+    Ai(AiAction),
     /// Preferences changed: save and apply them.
     Changed(Settings),
 }
@@ -138,6 +159,8 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
         Message::Look(edit) => edit.apply_to_base(&mut next.terminal.look),
         Message::Scrollback(Scrollback(n)) => next.terminal.scrollback = n,
         Message::CopyOnSelect(on) => next.terminal.copy_on_select = on,
+        Message::Assist(on) => next.ai.enabled = on,
+        Message::Ai(a) => return Action::Ai(a),
         Message::Reset => next = Settings::default(),
     }
     if next == *settings {
@@ -155,11 +178,23 @@ pub struct Safes<'a> {
     pub has_password: bool,
 }
 
+/// What the AI section shows besides the settings.
+#[derive(Clone, Copy)]
+pub struct Ai {
+    /// Whether the model was ready when last looked at; `None`: not yet
+    /// looked at.
+    pub status: Option<Availability>,
+    pub test: AiTest,
+    /// How many requests the open safe has a record of.
+    pub requests: usize,
+}
+
 /// The dialog, on the section last shown.
 pub fn view<'a>(
     state: &'a State,
     settings: &'a Settings,
     safes: Safes<'a>,
+    ai: Ai,
     installed_fonts: &'a [String],
     theme: &'a Theme,
 ) -> Element<'a, Message> {
@@ -177,6 +212,7 @@ pub fn view<'a>(
             },
             Message::Look,
         ),
+        Section::Ai => ai_section(settings.ai.enabled, ai),
         Section::Appearance => look(settings),
         Section::Shortcuts => shortcuts(),
         Section::Safes => safes_section(safes),
@@ -199,6 +235,122 @@ pub fn view<'a>(
         body,
         Message::Close,
     )
+}
+
+/// AI: the switch, then the model it uses, where text goes and what was
+/// sent. While it is off only the switch shows.
+fn ai_section<'a>(on: bool, ai: Ai) -> Element<'a, Message> {
+    let can = tero_ai::provider::HAS_SYSTEM_MODEL;
+    let main = settings_group(
+        "Assistance",
+        [setting_row(
+            "AI assistance",
+            Some(if can {
+                "Explain output, fix failed commands and ask for commands. Nothing runs without you."
+            } else {
+                "Needs a model on this computer: a Mac with Apple silicon and macOS 26 or later."
+            }),
+            if can || on {
+                switch(on, Message::Assist)
+            } else {
+                switch_off(false)
+            },
+        )],
+    );
+    if !on {
+        return main;
+    }
+    let (note, word, tone) = model_state(ai.status);
+    let ready = ai.status == Some(Availability::Ready);
+    let testing = ai.test == AiTest::Running;
+    let mut test = row![]
+        .spacing(tokens::space::SM)
+        .align_y(alignment::Vertical::Center);
+    if let AiTest::Ended(r) = ai.test {
+        test = test.push(match r {
+            Ok(took) => {
+                typography::small(format!("Works · {:.1} s to first word", took.as_secs_f32()))
+            }
+            Err(e) => typography::small(e.words(tero_ai::TaskKind::Ask))
+                .class(TextClass::Tone(Tone::Danger)),
+        });
+    }
+    let test = test.push(
+        Button::secondary(if testing { "Testing…" } else { "Test" })
+            .size(Size::Sm)
+            .on_press_maybe((ready && !testing).then_some(Message::Ai(AiAction::Test))),
+    );
+    let model = settings_group(
+        "Model",
+        [
+            setting_row("On this Mac", Some(note), status(word, tone)),
+            setting_row("Connection", None, test),
+            setting_row(
+                "Where your text goes",
+                None,
+                row![
+                    Destination::ThisComputer
+                        .icon()
+                        .view(tokens::icon::SM, TextClass::Secondary),
+                    typography::small("Stays on this Mac").class(TextClass::Primary),
+                ]
+                .spacing(tokens::space::INLINE)
+                .align_y(alignment::Vertical::Center),
+            ),
+        ],
+    );
+    let sent = match ai.requests {
+        0 => "None from this safe yet. Only the size and time are kept, never the text.".to_owned(),
+        n => format!(
+            "{} from this safe. Only the size and time are kept, never the text.",
+            tero_ui::format::count(n, "request")
+        ),
+    };
+    let privacy = settings_group(
+        "Privacy",
+        [setting_row_text(
+            "Sent so far",
+            sent,
+            Button::secondary("Clear record")
+                .size(Size::Sm)
+                .on_press_maybe((ai.requests > 0).then_some(Message::Ai(AiAction::ClearRecord))),
+        )],
+    );
+    column![main, model, privacy]
+        .spacing(tokens::form::GROUP_GAP)
+        .into()
+}
+
+/// The model's state: what to know or do about it, in a word, and the
+/// word's tone.
+fn model_state(status: Option<Availability>) -> (&'static str, &'static str, Tone) {
+    match status {
+        None => (
+            "Runs on this Mac. Nothing leaves it.",
+            "Checking…",
+            Tone::Neutral,
+        ),
+        Some(Availability::Ready) => (
+            "Runs on this Mac. Nothing leaves it.",
+            "Ready",
+            Tone::Success,
+        ),
+        Some(Availability::Unavailable(Unready::Preparing)) => (
+            "macOS is still downloading the model. It is ready when that finishes.",
+            "Not ready yet",
+            Tone::Warning,
+        ),
+        Some(Availability::Unavailable(Unready::TurnedOff)) => (
+            "Turn on Apple Intelligence in System Settings to use it.",
+            "Turned off",
+            Tone::Warning,
+        ),
+        Some(Availability::Unavailable(_)) => (
+            "Needs a Mac with Apple silicon and macOS 26 or later.",
+            "Not available",
+            Tone::Danger,
+        ),
+    }
 }
 
 /// Tero's own light or dark look.

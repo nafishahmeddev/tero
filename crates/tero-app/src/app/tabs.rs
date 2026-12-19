@@ -41,6 +41,8 @@ pub const LOCAL_LABEL: &str = "Local Terminal";
 pub enum MenuFor {
     Tab(TabId),
     Pane(SessionId),
+    /// A terminal's right-click menu.
+    Terminal(SessionId),
     /// The menu of the New host button.
     NewHost,
     /// A host's right-click menu.
@@ -99,7 +101,13 @@ impl App {
         self.drag = None;
         match target {
             MenuFor::Tab(tab) => self.tabs.select(tab),
-            MenuFor::Pane(s) => {
+            MenuFor::Pane(s) | MenuFor::Terminal(s) => {
+                // What the terminal's menu does is done in the terminal.
+                if matches!(target, MenuFor::Terminal(_))
+                    && let Some(x) = self.session_mut(s)
+                {
+                    x.give_keys();
+                }
                 if let Some(tab) = self.tabs.of_session(s).map(|t| t.id)
                     && let Some(w) = self.tabs.get_mut(tab)
                 {
@@ -350,6 +358,7 @@ impl App {
         let id = self.id();
         let session = Session::new(id, host, label, &self.sessions, options);
         self.sessions.push(session);
+        self.settle_ai();
         Some(id)
     }
 
@@ -438,6 +447,7 @@ impl App {
     /// Close one session; its pane goes, and the tab with it if it was the last.
     pub(super) fn close_session(&mut self, id: SessionId) {
         self.log_end(id, None);
+        self.close_block(id);
         self.tabs.remove_session(id);
         let Some(pos) = self.sessions.iter().position(|s| s.id == id) else {
             return;
@@ -482,7 +492,12 @@ impl App {
             session::Message::Connected(Err(ConnectError::Cancelled)) => {
                 self.log_end(id, Some(Outcome::Cancelled));
             }
-            session::Message::Shell(ShellEvent::Exit(_)) => self.log_end(id, None),
+            session::Message::Shell(ShellEvent::Exit(_)) => {
+                self.log_end(id, None);
+                self.session_ended_ai(id);
+            }
+            // The find bar takes the block's place.
+            session::Message::Find(session::Find::Open) => self.close_block(id),
             _ => {}
         }
         match &msg {
