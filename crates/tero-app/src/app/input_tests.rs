@@ -2266,6 +2266,22 @@ fn a_typed_key_is_kept_nowhere_but_the_keychain() {
 }
 
 #[test]
+fn an_open_question_notices_when_the_systems_model_is_ready() {
+    let (mut f, s) = with_ai("ai-not-ready");
+    f.app.ai.status = Some(Availability::Unavailable(Unready::Preparing));
+    assert!(!f.app.awaits_model(), "nothing on screen waits for it");
+    f.send(vec![Message::Ai(AiMessage::AskHere(s))]);
+    assert!(f.app.awaits_model());
+    let round = f.app.ai.round();
+    f.send(vec![Message::Ai(AiMessage::Checked(
+        round,
+        Availability::Ready,
+        super::ai::Then::Show,
+    ))]);
+    assert!(f.talk(s).asking() && !f.app.awaits_model());
+}
+
+#[test]
 fn with_ai_off_there_is_no_button_no_model_and_no_watching() {
     let Some(mut canvas) = Canvas::new() else {
         return;

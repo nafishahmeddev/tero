@@ -100,7 +100,9 @@ pub fn ai(dir: &Path, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for (name, theme, size) in looks {
-        for (shot, window) in crate::pages::ai_thread::windows(&theme) {
+        let settings = ("settings-not-set-up", crate::pages::ai::not_set_up(&theme));
+        let windows = crate::pages::ai_thread::windows(&theme);
+        for (shot, window) in windows.into_iter().chain([settings]) {
             let (frame, report) = canvas.draw(window, size, scale, &theme);
             if !report.spills.is_empty() {
                 eprintln!("{shot} {name}: spills {:?}", report.spills);

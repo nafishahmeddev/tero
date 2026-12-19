@@ -29,8 +29,23 @@ use tero_term::{BlockId, Prompt, PromptLine, Ran, Select};
 use tero_ui::{Tone, tokens};
 use uuid::Uuid;
 
-/// How often Settings › AI looks again while the model isn't ready.
+/// How often Settings › AI and an open question look again while the
+/// model isn't ready.
 pub const RECHECK: Duration = Duration::from_secs(2);
+
+/// Apple Intelligence & Siri, in macOS's System Settings.
+const SYSTEM_SETTINGS: &str = "x-apple.systempreferences:com.apple.Siri-Settings.extension";
+
+/// Open the system's settings for its own model. Offered only where that
+/// model is (macOS), so `open` is always there.
+async fn open_system_settings() {
+    let opened = tokio::task::spawn_blocking(|| {
+        std::process::Command::new("/usr/bin/open")
+            .arg(SYSTEM_SETTINGS)
+            .status()
+    });
+    let _ = opened.await;
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -1559,6 +1574,7 @@ impl App {
     /// What Settings › AI asked for.
     pub(super) fn on_ai_setting(&mut self, a: settings::AiAction) -> Task<AppMessage> {
         match a {
+            settings::AiAction::SystemSettings => Task::future(open_system_settings()).discard(),
             settings::AiAction::Test => {
                 let Some(m) = self.model() else {
                     return Task::none();
@@ -1614,11 +1630,12 @@ impl App {
     /// Whether Settings › AI waits for the system to ready its model. The
     /// other providers become ready by what is typed there.
     pub(super) fn awaits_model(&self) -> bool {
+        let shown = (self.settings_open() && self.preferences.section == settings::Section::Ai)
+            || self.active_session().is_some_and(|s| s.ai.ask.is_some());
         self.settings.ai.enabled
             && self.settings.ai.provider == ProviderKind::OnDevice
-            && self.settings_open()
-            && self.preferences.section == settings::Section::Ai
             && self.ai.status != Some(Availability::Ready)
+            && shown
     }
 }
 

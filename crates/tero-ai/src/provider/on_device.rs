@@ -96,6 +96,7 @@ fn read_availability(code: c_int) -> Availability {
         0 => Availability::Ready,
         2 => Availability::Unavailable(Unready::TurnedOff),
         3 => Availability::Unavailable(Unready::Preparing),
+        4 => Availability::Unavailable(Unready::Unknown),
         _ => Availability::Unavailable(Unready::NotSupported),
     }
 }
@@ -279,6 +280,10 @@ mod tests {
         assert_eq!(
             read_availability(1),
             Availability::Unavailable(Unready::NotSupported)
+        );
+        assert_eq!(
+            read_availability(4),
+            Availability::Unavailable(Unready::Unknown)
         );
     }
 

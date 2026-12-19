@@ -75,8 +75,11 @@ pub enum Unready {
     NotSupported,
     /// The system's AI is turned off in its settings.
     TurnedOff,
-    /// The system model is still downloading or preparing.
+    /// The system model is on but not set up yet: downloading, or
+    /// waiting for something only the system's settings can say.
     Preparing,
+    /// The system says no, and gives no reason Tero knows.
+    Unknown,
     /// No key, or no server address, is set.
     NotSetUp,
     /// The server or service did not answer.

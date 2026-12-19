@@ -681,8 +681,8 @@ pub fn windows(app: &Theme) -> Vec<(&'static str, View)> {
             w(vec![on(Ask {
                 goes_on: false,
                 blocked: Some((
-                    "macOS is still getting this Mac's model ready. It works by itself once that is done.",
-                    "Choose another model",
+                    "macOS hasn't finished setting up this Mac's model.",
+                    "See what it needs",
                 )),
                 ..Ask::new("")
             }

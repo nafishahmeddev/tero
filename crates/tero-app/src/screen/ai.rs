@@ -8,6 +8,7 @@ use crate::assist::{
 };
 use crate::conversation::Kind;
 use crate::screen::sessions::Context;
+use crate::screen::settings::system_settings_help;
 use crate::session::{Session, SessionId};
 use iced::keyboard::{Key, Modifiers, key::Named};
 use tero_ai::provider::Unready;
@@ -91,11 +92,12 @@ pub fn shown<'a>(s: &'a Session, cx: Context<'a>, theme: &Theme, look: TerminalS
 fn unready(set: &AiSettings, why: Unready) -> &'static str {
     match (set.provider, why) {
         (ProviderKind::OnDevice, Unready::Preparing) => {
-            "macOS is still getting this Mac's model ready. It works by itself once that is done."
+            "macOS hasn't finished setting up this Mac's model."
         }
         (ProviderKind::OnDevice, Unready::TurnedOff) => {
             "Apple Intelligence is turned off in System Settings."
         }
+        (ProviderKind::OnDevice, Unready::Unknown) => "macOS says its model can't be used now.",
         (ProviderKind::OnDevice, _) => "This computer has no model of its own.",
         (_, Unready::NotSetUp) => "The model isn't set up yet.",
         _ => "The model can't be reached.",
@@ -342,7 +344,14 @@ impl<'a> Draw<'a, '_> {
             )),
             (_, Some(Availability::Unavailable(why))) => Some((
                 unready(set, why).to_owned(),
-                Some(("Choose another model", on(OnQuestion::Settings))),
+                Some((
+                    if system_settings_help(set, self.cx.ai_status) {
+                        "See what it needs"
+                    } else {
+                        "Choose another model"
+                    },
+                    on(OnQuestion::Settings),
+                )),
             )),
             _ => None,
         };

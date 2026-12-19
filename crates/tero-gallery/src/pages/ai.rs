@@ -157,7 +157,7 @@ fn window(terminal: Element<'static, Message>) -> Element<'static, Message> {
 pub enum Model {
     Off,
     OnDevice,
-    /// The on-device model is still downloading.
+    /// The on-device model isn't set up yet.
     Preparing,
     /// A server whose address is mistyped.
     LocalServer,
@@ -199,8 +199,16 @@ fn settings_body(model: Model) -> Element<'static, Message> {
         .width(tokens::field::MEDIUM);
     let (note, test, goes, goes_icon): (&str, Element<'static, Message>, &str, Icon) = match model {
         Model::Preparing => (
-            "macOS is still downloading the model. It is ready when that finishes.",
-            Button::secondary("Test").size(Size::Sm).into(),
+            "macOS hasn't finished setting up its model. It needs time to download, and Siri in the same language as this Mac.",
+            row![
+                status("Not ready yet", Tone::Warning),
+                Button::secondary("Open System Settings")
+                    .size(Size::Sm)
+                    .on_press(Message::Noop),
+            ]
+            .spacing(tokens::space::SM)
+            .align_y(alignment::Vertical::Center)
+            .into(),
             "Stays on this Mac",
             Destination::ThisComputer.icon(),
         ),
@@ -369,6 +377,11 @@ fn settings_window(theme: &Theme, model: Model) -> Element<'static, Message> {
     dialog::over(window(work(theme)), 2, SETTINGS_LINE, settings_body(model))
 }
 
+/// Settings › AI while macOS has not set its model up, for the AI sheet.
+pub fn not_set_up(theme: &Theme) -> Element<'static, Message> {
+    settings_window(theme, Model::Preparing)
+}
+
 /// A dialog demo at the dialog page's window size.
 fn sized(e: Element<'static, Message>) -> Element<'static, Message> {
     container(e)
@@ -470,7 +483,7 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
             sized(settings_window(theme, Model::Off))
         ),
         demo(
-            "SETTINGS › AI: ON THIS MAC, STILL DOWNLOADING",
+            "SETTINGS › AI: ON THIS MAC, NOT SET UP YET",
             sized(settings_window(theme, Model::Preparing))
         ),
         demo(

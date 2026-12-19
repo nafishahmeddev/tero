@@ -134,6 +134,8 @@ pub enum Message {
 /// Something Settings › AI asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiAction {
+    /// Open the system's settings for its own model.
+    SystemSettings,
     /// See whether the model answers, and how fast.
     Test,
     /// Forget the safe's record of requests.
@@ -485,6 +487,16 @@ fn connection<'a>(set: &AiSettings, ai: Ai) -> Element<'a, Message> {
             None => line,
         },
     };
+    if system_settings_help(set, ai.status) {
+        // Nothing to test yet; this is where it is put right.
+        return line
+            .push(
+                Button::secondary("Open System Settings")
+                    .size(Size::Sm)
+                    .on_press(Message::Ai(AiAction::SystemSettings)),
+            )
+            .into();
+    }
     line.push(
         Button::secondary(if testing { "Testing…" } else { "Test" })
             .size(Size::Sm)
@@ -549,16 +561,33 @@ fn privacy_rows<'a>(set: &AiSettings, ai: Ai) -> Vec<Element<'a, Message>> {
     rows
 }
 
+/// All that macOS tells is that its model isn't ready; these are what it
+/// waits for.
+const PREPARING: &str = "macOS hasn't finished setting up its model. It needs time to download, \
+     and Siri in the same language as this Mac.";
+
+/// Whether macOS's own settings are where the model is put right.
+pub fn system_settings_help(set: &AiSettings, status: Option<Availability>) -> bool {
+    set.provider == ProviderKind::OnDevice
+        && matches!(
+            status,
+            Some(Availability::Unavailable(
+                Unready::TurnedOff | Unready::Preparing | Unready::Unknown
+            ))
+        )
+}
+
 /// What to know about the chosen provider, or do about it.
 fn provider_note(set: &AiSettings, status: Option<Availability>) -> &'static str {
     match set.provider {
         ProviderKind::OnDevice => match status {
             None | Some(Availability::Ready) => "Runs on this Mac. Nothing leaves it.",
-            Some(Availability::Unavailable(Unready::Preparing)) => {
-                "macOS is still downloading the model. It is ready when that finishes."
-            }
+            Some(Availability::Unavailable(Unready::Preparing)) => PREPARING,
             Some(Availability::Unavailable(Unready::TurnedOff)) => {
                 "Turn on Apple Intelligence in System Settings to use it."
+            }
+            Some(Availability::Unavailable(Unready::Unknown)) => {
+                "macOS says its model can't be used now, and not why."
             }
             Some(Availability::Unavailable(_)) => {
                 "Needs a Mac with Apple silicon and macOS 26 or later."
@@ -795,6 +824,42 @@ fn general(settings: &Settings) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_systems_settings_are_offered_only_where_they_help() {
+        let no = |why| Some(Availability::Unavailable(why));
+        let mut set = AiSettings {
+            provider: ProviderKind::OnDevice,
+            ..AiSettings::default()
+        };
+        for why in [Unready::TurnedOff, Unready::Preparing, Unready::Unknown] {
+            assert!(system_settings_help(&set, no(why)), "{why:?}");
+        }
+        assert!(!system_settings_help(&set, no(Unready::NotSupported)));
+        assert!(!system_settings_help(&set, Some(Availability::Ready)));
+        assert!(!system_settings_help(&set, None));
+        set.provider = ProviderKind::LocalServer;
+        assert!(!system_settings_help(&set, no(Unready::Unreachable)));
+    }
+
+    #[test]
+    fn each_reason_has_its_own_words() {
+        let set = AiSettings {
+            provider: ProviderKind::OnDevice,
+            ..AiSettings::default()
+        };
+        let all = [
+            Unready::TurnedOff,
+            Unready::Preparing,
+            Unready::Unknown,
+            Unready::NotSupported,
+        ];
+        let words: std::collections::HashSet<_> = all
+            .into_iter()
+            .map(|why| provider_note(&set, Some(Availability::Unavailable(why))))
+            .collect();
+        assert_eq!(words.len(), all.len());
+    }
 
     #[test]
     fn it_opens_closes_and_opens_on_the_section_left() {
