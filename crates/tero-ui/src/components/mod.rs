@@ -117,7 +117,7 @@ pub use segmented::{PaneChoice, icon_toggle, pane_switcher, segmented};
 pub use select::select;
 pub use settings::{
     compact_setting_row, form_setting, setting_row, setting_row_text, settings_group, stepper,
-    switch, switch_off,
+    switch,
 };
 pub use setup::{choice_row, feature_line, notice, segment_meter, shortcut_line};
 pub use side_pane::{SidePane, form_section, inline_field};

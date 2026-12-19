@@ -8,13 +8,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **AI, off until you switch it on** (Settings › AI), with Apple's on-device model on Macs that have it. Nothing leaves the Mac.
+- **AI, off until you switch it on** (Settings › AI), with the model you choose: Apple's on-device model on Macs that have it, a local server, Anthropic, or any OpenAI-compatible service. Secrets are masked, and you see what goes to a cloud model before it is sent. API keys stay in the system keychain.
   - **Ask** (⌘I): a command from plain words.
   - **Explain** and **Suggest a fix** for selected output, from the terminal's menu.
   - A fix offered when a command fails, in shells that report their commands (OSC 133).
   - Nothing runs by itself: a command is typed at the prompt without Return, and Tero's own rules mark the ones that change the system or can't be undone.
   - Secrets are masked before anything is sent, and a host can be set to never send.
-- A right-click menu in the terminal.
+- A right-click menu in the terminal, with Copy, Paste and Find.
 
 ### Security
 

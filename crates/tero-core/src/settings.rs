@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub use crate::appearance::{CursorStyle, TerminalLook};
+use crate::keychain::ApiKey;
+use tero_ai::ProviderKind;
+use tero_ai::provider::HAS_SYSTEM_MODEL;
+use tero_ai::provider::address::{self, Address, BadAddress};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,11 +57,121 @@ impl Default for TerminalSettings {
     }
 }
 
-/// AI assistance: off until it is switched on.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// The model Anthropic is asked for until another is named.
+pub const ANTHROPIC_MODEL: &str = "claude-opus-5-5";
+
+/// AI assistance: off until it is switched on. Each provider keeps its
+/// own address and model, so trying another loses nothing. API keys are
+/// never here: they are in the system keychain ([`crate::keychain`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
     pub enabled: bool,
+    pub provider: ProviderKind,
+    pub local: AiServer,
+    pub anthropic_model: String,
+    pub cloud: AiServer,
+    /// Show what is sent before it leaves this computer's network.
+    pub preview_cloud: bool,
+}
+
+/// A server that speaks the chat completions API, as typed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiServer {
+    pub address: String,
+    pub model: String,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: if HAS_SYSTEM_MODEL {
+                ProviderKind::OnDevice
+            } else {
+                ProviderKind::LocalServer
+            },
+            local: AiServer::default(),
+            anthropic_model: ANTHROPIC_MODEL.to_owned(),
+            cloud: AiServer::default(),
+            preview_cloud: true,
+        }
+    }
+}
+
+impl AiSettings {
+    /// The chosen provider's server, for the kinds whose address is
+    /// typed.
+    pub fn server(&self) -> Option<&AiServer> {
+        match self.provider {
+            ProviderKind::LocalServer => Some(&self.local),
+            ProviderKind::CloudCompatible => Some(&self.cloud),
+            ProviderKind::OnDevice | ProviderKind::Anthropic => None,
+        }
+    }
+
+    pub fn server_mut(&mut self) -> Option<&mut AiServer> {
+        match self.provider {
+            ProviderKind::LocalServer => Some(&mut self.local),
+            ProviderKind::CloudCompatible => Some(&mut self.cloud),
+            ProviderKind::OnDevice | ProviderKind::Anthropic => None,
+        }
+    }
+
+    /// The model's name, for every provider but this computer's own.
+    pub fn model(&self) -> Option<&str> {
+        match self.provider {
+            ProviderKind::OnDevice => None,
+            ProviderKind::Anthropic => Some(&self.anthropic_model),
+            ProviderKind::LocalServer | ProviderKind::CloudCompatible => {
+                self.server().map(|s| s.model.as_str())
+            }
+        }
+    }
+
+    pub fn set_model(&mut self, name: String) {
+        if self.provider == ProviderKind::Anthropic {
+            self.anthropic_model = name;
+        } else if let Some(s) = self.server_mut() {
+            s.model = name;
+        }
+    }
+
+    /// Where the chosen provider is. `None`: on this computer, with no
+    /// address.
+    pub fn address(&self) -> Option<Result<Address, BadAddress>> {
+        match self.provider {
+            ProviderKind::OnDevice => None,
+            ProviderKind::Anthropic => Some(Address::parse(address::ANTHROPIC)),
+            ProviderKind::LocalServer | ProviderKind::CloudCompatible => {
+                self.server().map(|s| Address::parse(&s.address))
+            }
+        }
+    }
+
+    /// Whether what is sent crosses the internet. A local server at an
+    /// address outside this network counts, whatever it is called.
+    pub fn leaves_network(&self) -> bool {
+        self.provider.is_cloud() || matches!(self.address(), Some(Ok(a)) if !a.is_local())
+    }
+
+    /// Whether a request is shown before it is sent.
+    pub fn previews(&self) -> bool {
+        self.preview_cloud && self.leaves_network()
+    }
+
+    /// Where the API key of the chosen provider is kept, for one that
+    /// takes a key and has an address.
+    pub fn api_key(&self) -> Option<ApiKey> {
+        match self.provider {
+            ProviderKind::OnDevice | ProviderKind::LocalServer => None,
+            ProviderKind::Anthropic | ProviderKind::CloudCompatible => {
+                let at = self.address()?.ok()?;
+                Some(ApiKey::of(at.authority()))
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -108,6 +222,58 @@ mod tests {
         assert!(!Settings::default().ai.enabled);
         let old: Settings = serde_json::from_str(r#"{"appearance":"day"}"#).unwrap();
         assert!(!old.ai.enabled);
+        // Switched on before there was a choice: the preview is on.
+        let old: Settings = serde_json::from_str(r#"{"ai":{"enabled":true}}"#).unwrap();
+        assert!(old.ai.enabled && old.ai.preview_cloud);
+    }
+
+    fn at(provider: ProviderKind, address: &str) -> AiSettings {
+        let mut ai = AiSettings {
+            provider,
+            ..AiSettings::default()
+        };
+        if let Some(s) = ai.server_mut() {
+            s.address = address.into();
+        }
+        ai
+    }
+
+    #[test]
+    fn what_crosses_the_internet_is_shown_first() {
+        use ProviderKind::{Anthropic, CloudCompatible, LocalServer, OnDevice};
+        assert!(!at(OnDevice, "").previews());
+        assert!(!at(LocalServer, "http://localhost:11434/v1").previews());
+        assert!(!at(LocalServer, "").previews(), "nowhere to send yet");
+        assert!(at(LocalServer, "https://models.example.com/v1").previews());
+        assert!(at(Anthropic, "").previews());
+        assert!(at(CloudCompatible, "").previews());
+        let mut off = at(Anthropic, "");
+        off.preview_cloud = false;
+        assert!(!off.previews() && off.leaves_network());
+    }
+
+    /// A key typed for one service is never sent to another.
+    #[test]
+    fn a_key_belongs_to_one_address() {
+        use ProviderKind::{Anthropic, CloudCompatible, LocalServer};
+        let key = |a: &str| at(CloudCompatible, a).api_key();
+        assert_eq!(key("https://a.example/v1"), key("https://a.example/v2"));
+        assert_ne!(key("https://a.example/v1"), key("https://b.example/v1"));
+        assert_ne!(key("https://a.example/v1"), at(Anthropic, "").api_key());
+        assert_eq!(key("not an address"), None);
+        assert_eq!(at(LocalServer, "http://localhost:1/v1").api_key(), None);
+    }
+
+    #[test]
+    fn each_provider_keeps_its_own_model() {
+        let mut ai = at(ProviderKind::LocalServer, "");
+        ai.set_model("llama3.2".into());
+        ai.provider = ProviderKind::Anthropic;
+        assert_eq!(ai.model(), Some(ANTHROPIC_MODEL));
+        ai.provider = ProviderKind::LocalServer;
+        assert_eq!(ai.model(), Some("llama3.2"));
+        ai.provider = ProviderKind::OnDevice;
+        assert_eq!(ai.model(), None);
     }
 
     #[test]
@@ -135,7 +301,16 @@ mod tests {
                 },
                 ..TerminalSettings::default()
             },
-            ai: AiSettings { enabled: true },
+            ai: AiSettings {
+                enabled: true,
+                provider: ProviderKind::CloudCompatible,
+                cloud: AiServer {
+                    address: "https://api.example.com/v1".into(),
+                    model: "m".into(),
+                },
+                preview_cloud: false,
+                ..AiSettings::default()
+            },
             shelf: crate::safe::shelf::Shelf {
                 current: Some(uuid::Uuid::new_v4()),
                 ..Default::default()

@@ -183,9 +183,9 @@ impl<'a, M: Clone + 'a> From<TextField<'a, M>> for Element<'a, M> {
             None => input,
             Some((shown, toggle)) => {
                 let (icon, tip) = if shown {
-                    (Icon::Hide, "Hide password")
+                    (Icon::Hide, "Hide")
                 } else {
-                    (Icon::Show, "Show password")
+                    (Icon::Show, "Show")
                 };
                 stack![
                     input,

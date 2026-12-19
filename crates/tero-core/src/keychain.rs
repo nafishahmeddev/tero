@@ -35,6 +35,31 @@ impl SecretKind {
     }
 }
 
+/// The saved API key of a model's service. It belongs to the service's
+/// address, so a key is never sent to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiKey {
+    account: String,
+}
+
+impl ApiKey {
+    /// The key for the service at `authority` (host and port).
+    pub fn of(authority: &str) -> Self {
+        Self {
+            account: format!("ai:{authority}"),
+        }
+    }
+    pub fn load(&self) -> Option<String> {
+        load_account(&self.account)
+    }
+    pub fn store(&self, key: &str) -> Result<()> {
+        store_account(&self.account, key)
+    }
+    pub fn forget(&self) -> Result<()> {
+        forget_account(&self.account)
+    }
+}
+
 /// The keychain account of the key that seals safe `id`.
 pub(crate) fn safe_key_account(id: Uuid) -> String {
     format!("safe:{id}")

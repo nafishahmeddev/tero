@@ -7,14 +7,14 @@ use iced::{Length, alignment};
 use std::rc::Rc;
 use tero_ui::components::{
     AskBar, AskState, Button, CardAbout, CardBody, CardKind, ChromeBar, ChromeTab, CommandAnswer,
-    Destination, Exchange, MenuEntry, MenuItem, Risk, Size, Strip, StripView, ai_block,
+    Destination, Exchange, MenuEntry, MenuItem, Risk, Size, Strip, StripView, TextField, ai_block,
     ai_progress, attached, chrome_icon, chrome_toggle, failed_line, form_section, form_setting,
-    menu, pane_frame, risk_line, select, setting_row, settings_group, switch, terminal_preview,
-    thinking, typography,
+    menu, pane_frame, risk_line, select, setting_row, settings_group, status, switch,
+    terminal_preview, thinking, typography,
 };
 use tero_ui::style::container::Class as Box_;
 use tero_ui::style::text::Class as TextClass;
-use tero_ui::{Element, Icon, OsMark, Theme, tokens};
+use tero_ui::{Element, Icon, OsMark, Theme, Tone, tokens};
 
 /// What the preview shows in place of a secret (the masking's mark).
 const MARK: &str = "‹secret›";
@@ -357,7 +357,7 @@ fn preview(theme: &Theme) -> Element<'static, Message> {
             text: SENT,
             mark: MARK,
             counts: "5 lines · 1 secret masked",
-            to: "Sends this to Anthropic",
+            to: "Sends this and the host's name, OS and shell to Anthropic",
             on_send: Message::Noop,
             on_cancel: Message::Noop,
         },
@@ -428,6 +428,12 @@ pub enum Model {
     OnDevice,
     /// The on-device model is still downloading.
     Preparing,
+    /// A server whose address is mistyped.
+    LocalServer,
+    /// A service whose key is still to be saved.
+    CloudKey,
+    /// A saved key the service refused.
+    KeyRefused,
     Cloud,
 }
 
@@ -454,7 +460,8 @@ fn settings_body(model: Model) -> Element<'static, Message> {
         return main;
     }
     let chosen = match model {
-        Model::Cloud => MODELS[2],
+        Model::LocalServer => MODELS[1],
+        Model::CloudKey | Model::KeyRefused | Model::Cloud => MODELS[2],
         _ => MODELS[0],
     };
     let picker = container(select(MODELS.to_vec(), Some(chosen), |_| Message::Noop))
@@ -465,6 +472,36 @@ fn settings_body(model: Model) -> Element<'static, Message> {
             Button::secondary("Test").size(Size::Sm).into(),
             "Stays on this Mac",
             Destination::ThisComputer.icon(),
+        ),
+        Model::LocalServer | Model::CloudKey => (
+            if model == Model::CloudKey {
+                "Sent over the internet to the provider you choose."
+            } else {
+                "A model server on this computer or your network."
+            },
+            row![
+                status("Not set up yet", Tone::Neutral),
+                Button::secondary("Test").size(Size::Sm),
+            ]
+            .spacing(tokens::space::SM)
+            .align_y(alignment::Vertical::Center)
+            .into(),
+            "Goes to Anthropic",
+            Destination::Cloud.icon(),
+        ),
+        Model::KeyRefused => (
+            "Sent over the internet to the provider you choose.",
+            row![
+                typography::small("Key refused").class(TextClass::Tone(Tone::Danger)),
+                Button::secondary("Test")
+                    .size(Size::Sm)
+                    .on_press(Message::Noop),
+            ]
+            .spacing(tokens::space::SM)
+            .align_y(alignment::Vertical::Center)
+            .into(),
+            "Goes to Anthropic",
+            Destination::Cloud.icon(),
         ),
         Model::Cloud => (
             "Sent over the internet to the provider you choose.",
@@ -496,7 +533,50 @@ fn settings_body(model: Model) -> Element<'static, Message> {
         ),
     };
     let mut rows = vec![setting_row("Provider", Some(note), picker)];
-    if model == Model::Cloud {
+    let field = |f: TextField<'static, Message>| container(f).width(tokens::field::MEDIUM);
+    if model == Model::LocalServer {
+        rows.push(setting_row(
+            "Server address",
+            None,
+            field(
+                TextField::new("http://localhost:11434/v1", "localhost:11434/v1")
+                    .on_input(|_| Message::Noop)
+                    .error(Some("Start with http:// or https://")),
+            ),
+        ));
+    }
+    let name = match model {
+        Model::LocalServer => Some(("llama3.2", "")),
+        Model::CloudKey | Model::KeyRefused | Model::Cloud => {
+            Some(("claude-opus-5-5", "claude-opus-5-5"))
+        }
+        Model::Off | Model::OnDevice | Model::Preparing => None,
+    };
+    if let Some((placeholder, value)) = name {
+        rows.push(setting_row(
+            "Model name",
+            None,
+            field(TextField::new(placeholder, value).on_input(|_| Message::Noop)),
+        ));
+    }
+    if model == Model::CloudKey {
+        rows.push(setting_row(
+            "API key",
+            Some("Kept in Keychain, never in a safe."),
+            container(
+                row![
+                    TextField::new("Paste your key", "not a real key")
+                        .reveal(false, |_| Message::Noop)
+                        .on_input(|_| Message::Noop),
+                    Button::secondary("Save").on_press(Message::Noop),
+                ]
+                .spacing(tokens::space::SM)
+                .align_y(alignment::Vertical::Center),
+            )
+            .width(tokens::field::MEDIUM),
+        ));
+    }
+    if matches!(model, Model::KeyRefused | Model::Cloud) {
         rows.push(setting_row(
             "API key",
             Some("Saved in Keychain"),
@@ -506,20 +586,23 @@ fn settings_body(model: Model) -> Element<'static, Message> {
         ));
     }
     rows.push(setting_row("Connection", None, test));
-    rows.push(setting_row(
-        "Where your text goes",
-        None,
-        row![
-            goes_icon.view(tokens::icon::SM, TextClass::Secondary),
-            typography::small(goes).class(TextClass::Primary),
-        ]
-        .spacing(tokens::space::INLINE)
-        .align_y(alignment::Vertical::Center),
-    ));
+    // Not said while there is no address to name.
+    if model != Model::LocalServer {
+        rows.push(setting_row(
+            "Where your text goes",
+            None,
+            row![
+                goes_icon.view(tokens::icon::SM, TextClass::Secondary),
+                typography::small(goes).class(TextClass::Primary),
+            ]
+            .spacing(tokens::space::INLINE)
+            .align_y(alignment::Vertical::Center),
+        ));
+    }
     let model_group = settings_group("Model", rows);
 
     let mut privacy = vec![];
-    if model == Model::Cloud {
+    if matches!(model, Model::CloudKey | Model::KeyRefused | Model::Cloud) {
         privacy.push(setting_row(
             "Show what's sent to cloud models",
             Some("See the exact text, with secrets masked, before it goes."),
@@ -688,6 +771,10 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
                     .shortcut(&["⌘", "C"])
                     .on_press(Message::Noop)
             ),
+            MenuItem::new(Icon::Paste, "Paste")
+                .shortcut(&["⌘", "V"])
+                .on_press(Message::Noop)
+                .into(),
             MenuItem::new(Icon::Search, "Find")
                 .shortcut(&["⌘", "F"])
                 .on_press(Message::Noop)
@@ -707,6 +794,10 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
                         .shortcut(&["⌘", "C"])
                         .on_press(Message::Noop)
                 ),
+                MenuItem::new(Icon::Paste, "Paste")
+                    .shortcut(&["⌘", "V"])
+                    .on_press(Message::Noop)
+                    .into(),
                 MenuItem::new(Icon::Search, "Find")
                     .shortcut(&["⌘", "F"])
                     .on_press(Message::Noop)
@@ -752,6 +843,9 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
         demo("THE TERMINAL'S MENU AND THE HOST'S SWITCH", menus),
         demo("SETTINGS › AI: OFF", sized(settings_window(theme, Model::Off))),
         demo("SETTINGS › AI: ON THIS MAC, STILL DOWNLOADING", sized(settings_window(theme, Model::Preparing))),
+        demo("SETTINGS › AI: A LOCAL SERVER, MISTYPED", sized(settings_window(theme, Model::LocalServer))),
+        demo("SETTINGS › AI: A CLOUD MODEL, ITS KEY TO SAVE", sized(settings_window(theme, Model::CloudKey))),
+        demo("SETTINGS › AI: A CLOUD MODEL, ITS KEY REFUSED", sized(settings_window(theme, Model::KeyRefused))),
         demo("SETTINGS › AI: A CLOUD MODEL", sized(settings_window(theme, Model::Cloud))),
     ]
     .spacing(tokens::space::XL)

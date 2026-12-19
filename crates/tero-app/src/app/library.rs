@@ -359,7 +359,13 @@ impl App {
         }
         let looks = matches!(
             msg,
-            settings::Message::Open | settings::Message::Section(_) | settings::Message::Assist(_)
+            settings::Message::Open
+                | settings::Message::Section(_)
+                | settings::Message::Assist(_)
+                | settings::Message::Provider(_)
+                | settings::Message::Address(_)
+                | settings::Message::ModelName(_)
+                | settings::Message::Reset
         );
         match settings::update(&mut self.preferences, &self.settings, msg) {
             settings::Action::None => {}

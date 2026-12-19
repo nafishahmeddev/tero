@@ -1,18 +1,20 @@
 //! Settings: a dialog over the window, its sections at the left.
 //! Changes apply as they are made; there is nothing to save.
 use super::appearance;
-use crate::app::{AiTest, SafeForm, SafeMessage};
+use crate::app::{AiKey, AiTest, SafeForm, SafeMessage};
+use crate::assist;
 use crate::look::LookEdit;
 use iced::alignment;
 use iced::widget::{column, container, row};
 use std::fmt;
-use tero_ai::Availability;
-use tero_ai::provider::Unready;
+use tero_ai::provider::address::BadAddress;
+use tero_ai::provider::{HAS_SYSTEM_MODEL, Unready};
+use tero_ai::{Availability, ProviderKind};
 use tero_core::safe::shelf::Shelf;
-use tero_core::settings::{Appearance, Settings, TerminalSettings};
+use tero_core::settings::{AiSettings, Appearance, Settings, TerminalSettings};
 use tero_ui::components::{
-    Button, Destination, DialogSection, Size, badge, button_row, keycaps, large_dialog, segmented,
-    select, setting_row, setting_row_text, settings_group, status, switch, switch_off, typography,
+    Button, Destination, DialogSection, Size, TextField, badge, button_row, keycaps, large_dialog,
+    segmented, select, setting_row, setting_row_text, settings_group, status, switch, typography,
 };
 use tero_ui::style::text::Class as TextClass;
 use tero_ui::{Element, Icon, Theme, Tone, tokens};
@@ -72,7 +74,7 @@ impl Section {
         match self {
             Section::General => "How sessions behave, saved on this device",
             Section::Terminal => "Colours, font and cursor for every host",
-            Section::Ai => "Explain, fix and ask, with a model on this computer",
+            Section::Ai => "Explain, fix and ask, with the model you choose",
             Section::Appearance => "How Tero itself looks",
             Section::Shortcuts => "In the window, and in a terminal that has the keyboard",
             Section::Safes => "Where your hosts, keys and snippets are kept",
@@ -87,6 +89,16 @@ impl Section {
 pub struct State {
     pub open: bool,
     pub section: Section,
+    /// The API key being typed. It leaves here only for the keychain.
+    key: String,
+    key_shown: bool,
+}
+
+impl State {
+    fn drop_key(&mut self) {
+        self.key.clear();
+        self.key_shown = false;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -102,17 +114,30 @@ pub enum Message {
     CopyOnSelect(bool),
     /// Switch AI on or off.
     Assist(bool),
+    /// The model AI uses.
+    Provider(ProviderKind),
+    Address(String),
+    ModelName(String),
+    /// Show what is sent to a cloud model first, or don't.
+    PreviewCloud(bool),
+    /// The API key, as it is typed.
+    Key(String),
+    ShowKey(bool),
+    SaveKey,
     Ai(AiAction),
     Reset,
 }
 
 /// Something Settings › AI asks the app to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiAction {
     /// See whether the model answers, and how fast.
     Test,
     /// Forget the safe's record of requests.
     ClearRecord,
+    /// Keep this key for the chosen service, in the keychain.
+    SaveKey(String),
+    RemoveKey,
 }
 
 pub enum Action {
@@ -143,9 +168,11 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
         }
         Message::Close => {
             state.open = false;
+            state.drop_key();
             return Action::None;
         }
         Message::Section(s) => {
+            state.drop_key();
             state.section = s;
             return Action::None;
         }
@@ -160,6 +187,33 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
         Message::Scrollback(Scrollback(n)) => next.terminal.scrollback = n,
         Message::CopyOnSelect(on) => next.terminal.copy_on_select = on,
         Message::Assist(on) => next.ai.enabled = on,
+        Message::Provider(p) => {
+            state.drop_key();
+            next.ai.provider = p;
+        }
+        Message::Address(a) => {
+            if let Some(server) = next.ai.server_mut() {
+                server.address = a;
+            }
+        }
+        Message::ModelName(m) => next.ai.set_model(m),
+        Message::PreviewCloud(on) => next.ai.preview_cloud = on,
+        Message::Key(k) => {
+            state.key = k;
+            return Action::None;
+        }
+        Message::ShowKey(on) => {
+            state.key_shown = on;
+            return Action::None;
+        }
+        Message::SaveKey => {
+            let key = state.key.trim().to_owned();
+            if key.is_empty() {
+                return Action::None;
+            }
+            state.drop_key();
+            return Action::Ai(AiAction::SaveKey(key));
+        }
         Message::Ai(a) => return Action::Ai(a),
         Message::Reset => next = Settings::default(),
     }
@@ -185,6 +239,8 @@ pub struct Ai {
     /// looked at.
     pub status: Option<Availability>,
     pub test: AiTest,
+    /// Whether the chosen service's key is saved.
+    pub key: AiKey,
     /// How many requests the open safe has a record of.
     pub requests: usize,
 }
@@ -212,7 +268,7 @@ pub fn view<'a>(
             },
             Message::Look,
         ),
-        Section::Ai => ai_section(settings.ai.enabled, ai),
+        Section::Ai => ai_section(state, &settings.ai, ai),
         Section::Appearance => look(settings),
         Section::Shortcuts => shortcuts(),
         Section::Safes => safes_section(safes),
@@ -237,68 +293,225 @@ pub fn view<'a>(
     )
 }
 
-/// AI: the switch, then the model it uses, where text goes and what was
-/// sent. While it is off only the switch shows.
-fn ai_section<'a>(on: bool, ai: Ai) -> Element<'a, Message> {
-    let can = tero_ai::provider::HAS_SYSTEM_MODEL;
+/// What the system calls its store of secrets.
+const KEYCHAIN: &str = if cfg!(target_os = "macos") {
+    "Keychain"
+} else {
+    "your system's keychain"
+};
+
+/// A model provider, by the name the picker shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProviderChoice(ProviderKind);
+
+impl ProviderChoice {
+    /// The ones this kind of computer can use.
+    fn all() -> Vec<Self> {
+        [
+            ProviderKind::OnDevice,
+            ProviderKind::LocalServer,
+            ProviderKind::Anthropic,
+            ProviderKind::CloudCompatible,
+        ]
+        .into_iter()
+        .filter(|p| HAS_SYSTEM_MODEL || *p != ProviderKind::OnDevice)
+        .map(Self)
+        .collect()
+    }
+}
+
+impl fmt::Display for ProviderChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.0 {
+            ProviderKind::OnDevice => "On this Mac",
+            ProviderKind::LocalServer => "Local server",
+            ProviderKind::Anthropic => "Anthropic",
+            ProviderKind::CloudCompatible => "OpenAI-compatible",
+        })
+    }
+}
+
+/// AI: the switch, then the model it uses and how it is reached, where
+/// text goes and what was sent. While it is off only the switch shows.
+fn ai_section<'a>(state: &'a State, set: &'a AiSettings, ai: Ai) -> Element<'a, Message> {
     let main = settings_group(
         "Assistance",
         [setting_row(
             "AI assistance",
-            Some(if can {
-                "Explain output, fix failed commands and ask for commands. Nothing runs without you."
-            } else {
-                "Needs a model on this computer: a Mac with Apple silicon and macOS 26 or later."
-            }),
-            if can || on {
-                switch(on, Message::Assist)
-            } else {
-                switch_off(false)
-            },
+            Some(
+                "Explain output, fix failed commands and ask for commands. Nothing runs without you.",
+            ),
+            switch(set.enabled, Message::Assist),
         )],
     );
-    if !on {
+    if !set.enabled {
         return main;
     }
-    let (note, word, tone) = model_state(ai.status);
+    column![
+        main,
+        settings_group("Model", model_rows(state, set, ai)),
+        settings_group("Privacy", privacy_rows(set, ai)),
+    ]
+    .spacing(tokens::form::GROUP_GAP)
+    .into()
+}
+
+fn model_rows<'a>(state: &'a State, set: &'a AiSettings, ai: Ai) -> Vec<Element<'a, Message>> {
+    let field = |f: TextField<'a, Message>| container(f).width(tokens::field::MEDIUM);
+    let picker = select(
+        ProviderChoice::all(),
+        Some(ProviderChoice(set.provider)),
+        |p: ProviderChoice| Message::Provider(p.0),
+    );
+    let mut rows = vec![setting_row(
+        "Provider",
+        Some(provider_note(set, ai.status)),
+        container(picker).width(tokens::field::MEDIUM),
+    )];
+    if let Some(server) = set.server() {
+        // Nothing typed yet is not a mistake.
+        let wrong = match set.address() {
+            Some(Err(e)) if !server.address.trim().is_empty() => Some(e),
+            _ => None,
+        };
+        let placeholder = match set.provider {
+            ProviderKind::LocalServer => "http://localhost:11434/v1",
+            _ => "https://api.example.com/v1",
+        };
+        rows.push(setting_row(
+            "Server address",
+            None,
+            field(
+                TextField::new(placeholder, &server.address)
+                    .on_input(Message::Address)
+                    .error(wrong.map(BadAddress::words)),
+            ),
+        ));
+    }
+    if let Some(model) = set.model() {
+        let placeholder = match set.provider {
+            ProviderKind::Anthropic => tero_core::settings::ANTHROPIC_MODEL,
+            _ => "llama3.2",
+        };
+        rows.push(setting_row(
+            "Model name",
+            None,
+            field(TextField::new(placeholder, model).on_input(Message::ModelName)),
+        ));
+    }
+    if set.provider.is_cloud() {
+        rows.push(key_row(state, set, ai.key));
+    }
+    rows.push(setting_row("Connection", None, connection(set, ai)));
+    if let Some(goes) = goes_row(set) {
+        rows.push(goes);
+    }
+    rows
+}
+
+/// The API key: a field to type it in, or that it is saved.
+fn key_row<'a>(state: &'a State, set: &AiSettings, key: AiKey) -> Element<'a, Message> {
+    if set.api_key().is_none() {
+        return setting_row(
+            "API key",
+            Some("Enter the server address first."),
+            typography::small("Not set"),
+        );
+    }
+    match key {
+        AiKey::Unknown => setting_row("API key", None, typography::small("Checking…")),
+        AiKey::Saved => setting_row_text(
+            "API key",
+            format!("Saved in {KEYCHAIN}"),
+            Button::secondary("Remove")
+                .size(Size::Sm)
+                .on_press(Message::Ai(AiAction::RemoveKey)),
+        ),
+        AiKey::Missing => {
+            let typed = !state.key.trim().is_empty();
+            let field = TextField::new("Paste your key", &state.key)
+                .reveal(state.key_shown, Message::ShowKey)
+                .on_input(Message::Key)
+                .on_submit(Message::SaveKey);
+            setting_row_text(
+                "API key",
+                format!("Kept in {KEYCHAIN}, never in a safe."),
+                container(
+                    row![
+                        field,
+                        Button::secondary("Save").on_press_maybe(typed.then_some(Message::SaveKey)),
+                    ]
+                    .spacing(tokens::space::SM)
+                    .align_y(alignment::Vertical::Center),
+                )
+                .width(tokens::field::MEDIUM),
+            )
+        }
+    }
+}
+
+/// Whether the model can be used, what its test found, and Test.
+fn connection<'a>(set: &AiSettings, ai: Ai) -> Element<'a, Message> {
     let ready = ai.status == Some(Availability::Ready);
     let testing = ai.test == AiTest::Running;
-    let mut test = row![]
+    let mut line = row![]
         .spacing(tokens::space::SM)
         .align_y(alignment::Vertical::Center);
-    if let AiTest::Ended(r) = ai.test {
-        test = test.push(match r {
-            Ok(took) => {
-                typography::small(format!("Works · {:.1} s to first word", took.as_secs_f32()))
-            }
-            Err(e) => typography::small(e.words(tero_ai::TaskKind::Ask))
-                .class(TextClass::Tone(Tone::Danger)),
-        });
-    }
-    let test = test.push(
+    line = match ai.test {
+        AiTest::Ended(Ok(took)) => line.push(typography::small(format!(
+            "Works · {:.1} s to first word",
+            took.as_secs_f32()
+        ))),
+        AiTest::Ended(Err(e)) => {
+            line.push(typography::small(e.short()).class(TextClass::Tone(Tone::Danger)))
+        }
+        AiTest::Untried | AiTest::Running => match model_state(set, ai.status) {
+            Some((word, tone)) => line.push(status(word, tone)),
+            None => line,
+        },
+    };
+    line.push(
         Button::secondary(if testing { "Testing…" } else { "Test" })
             .size(Size::Sm)
             .on_press_maybe((ready && !testing).then_some(Message::Ai(AiAction::Test))),
-    );
-    let model = settings_group(
-        "Model",
-        [
-            setting_row("On this Mac", Some(note), status(word, tone)),
-            setting_row("Connection", None, test),
-            setting_row(
-                "Where your text goes",
-                None,
-                row![
-                    Destination::ThisComputer
-                        .icon()
-                        .view(tokens::icon::SM, TextClass::Secondary),
-                    typography::small("Stays on this Mac").class(TextClass::Primary),
-                ]
-                .spacing(tokens::space::INLINE)
-                .align_y(alignment::Vertical::Center),
-            ),
-        ],
-    );
+    )
+    .into()
+}
+
+/// Where text goes. Not said while there is no address to name.
+fn goes_row<'a>(set: &AiSettings) -> Option<Element<'a, Message>> {
+    let (at, words) = match set.provider {
+        ProviderKind::OnDevice => (Destination::ThisComputer, "Stays on this Mac".to_owned()),
+        _ => (
+            if set.leaves_network() {
+                Destination::Cloud
+            } else {
+                Destination::LocalServer
+            },
+            format!("Goes to {}", assist::goes_to(set)?),
+        ),
+    };
+    Some(setting_row(
+        "Where your text goes",
+        None,
+        row![
+            at.icon().view(tokens::icon::SM, TextClass::Secondary),
+            typography::small(words).class(TextClass::Primary),
+        ]
+        .spacing(tokens::space::INLINE)
+        .align_y(alignment::Vertical::Center),
+    ))
+}
+
+fn privacy_rows<'a>(set: &AiSettings, ai: Ai) -> Vec<Element<'a, Message>> {
+    let mut rows = vec![];
+    if set.leaves_network() {
+        rows.push(setting_row(
+            "Show what's sent to cloud models",
+            Some("See the exact text, with secrets masked, before it goes."),
+            switch(set.preview_cloud, Message::PreviewCloud),
+        ));
+    }
     let sent = match ai.requests {
         0 => "None from this safe yet. Only the size and time are kept, never the text.".to_owned(),
         n => format!(
@@ -306,51 +519,53 @@ fn ai_section<'a>(on: bool, ai: Ai) -> Element<'a, Message> {
             tero_ui::format::count(n, "request")
         ),
     };
-    let privacy = settings_group(
-        "Privacy",
-        [setting_row_text(
-            "Sent so far",
-            sent,
-            Button::secondary("Clear record")
-                .size(Size::Sm)
-                .on_press_maybe((ai.requests > 0).then_some(Message::Ai(AiAction::ClearRecord))),
-        )],
-    );
-    column![main, model, privacy]
-        .spacing(tokens::form::GROUP_GAP)
-        .into()
+    rows.push(setting_row_text(
+        "Sent so far",
+        sent,
+        Button::secondary("Clear record")
+            .size(Size::Sm)
+            .on_press_maybe((ai.requests > 0).then_some(Message::Ai(AiAction::ClearRecord))),
+    ));
+    rows
 }
 
-/// The model's state: what to know or do about it, in a word, and the
-/// word's tone.
-fn model_state(status: Option<Availability>) -> (&'static str, &'static str, Tone) {
-    match status {
-        None => (
-            "Runs on this Mac. Nothing leaves it.",
-            "Checking…",
-            Tone::Neutral,
-        ),
-        Some(Availability::Ready) => (
-            "Runs on this Mac. Nothing leaves it.",
-            "Ready",
-            Tone::Success,
-        ),
-        Some(Availability::Unavailable(Unready::Preparing)) => (
-            "macOS is still downloading the model. It is ready when that finishes.",
-            "Not ready yet",
-            Tone::Warning,
-        ),
-        Some(Availability::Unavailable(Unready::TurnedOff)) => (
-            "Turn on Apple Intelligence in System Settings to use it.",
-            "Turned off",
-            Tone::Warning,
-        ),
-        Some(Availability::Unavailable(_)) => (
-            "Needs a Mac with Apple silicon and macOS 26 or later.",
-            "Not available",
-            Tone::Danger,
-        ),
+/// What to know about the chosen provider, or do about it.
+fn provider_note(set: &AiSettings, status: Option<Availability>) -> &'static str {
+    match set.provider {
+        ProviderKind::OnDevice => match status {
+            None | Some(Availability::Ready) => "Runs on this Mac. Nothing leaves it.",
+            Some(Availability::Unavailable(Unready::Preparing)) => {
+                "macOS is still downloading the model. It is ready when that finishes."
+            }
+            Some(Availability::Unavailable(Unready::TurnedOff)) => {
+                "Turn on Apple Intelligence in System Settings to use it."
+            }
+            Some(Availability::Unavailable(_)) => {
+                "Needs a Mac with Apple silicon and macOS 26 or later."
+            }
+        },
+        ProviderKind::LocalServer if set.leaves_network() => {
+            "This address is outside your network: text sent there crosses the internet."
+        }
+        ProviderKind::LocalServer => "A model server on this computer or your network.",
+        ProviderKind::Anthropic | ProviderKind::CloudCompatible => {
+            "Sent over the internet to the provider you choose."
+        }
     }
+}
+
+/// The model's state in a word, and the word's tone. A server that is
+/// set up has nothing to say until it is tested.
+fn model_state(set: &AiSettings, status: Option<Availability>) -> Option<(&'static str, Tone)> {
+    Some(match status {
+        None => ("Checking…", Tone::Neutral),
+        Some(Availability::Ready) if set.provider != ProviderKind::OnDevice => return None,
+        Some(Availability::Ready) => ("Ready", Tone::Success),
+        Some(Availability::Unavailable(Unready::Preparing)) => ("Not ready yet", Tone::Warning),
+        Some(Availability::Unavailable(Unready::TurnedOff)) => ("Turned off", Tone::Warning),
+        Some(Availability::Unavailable(Unready::NotSetUp)) => ("Not set up yet", Tone::Neutral),
+        Some(Availability::Unavailable(_)) => ("Not available", Tone::Danger),
+    })
 }
 
 /// Tero's own light or dark look.
@@ -579,6 +794,7 @@ mod tests {
         let mut state = State {
             open: true,
             section: Section::Safes,
+            ..State::default()
         };
         let settings = Settings::default();
         let form = SafeMessage::Form(SafeForm::New {

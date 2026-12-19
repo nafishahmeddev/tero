@@ -1333,6 +1333,9 @@ fn with_ai(name: &str) -> (Fixture, SessionId) {
     let id = host.id;
     f.app.safe.hosts.push(host);
     f.app.settings.ai.enabled = true;
+    // The same on every system CI runs.
+    f.app.settings.ai.provider = ProviderKind::OnDevice;
+    f.app.settle_ai();
     f.app.ai.model = Some(std::sync::Arc::new(Fake::answering("ls\nLists files.")));
     f.app.ai.status = Some(Availability::Ready);
     let s = live(&mut f);
@@ -1544,6 +1547,142 @@ fn a_host_set_to_never_send_stops_at_once_and_sends_nothing_after() {
     ]);
     assert!(f.block(s).is_none());
     assert!(f.app.safe.ai_requests.is_empty());
+}
+
+use crate::screen::settings::{AiAction, Message as Pref};
+use tero_ai::provider::Unready;
+use tero_ai::{AiError, ProviderKind};
+
+/// [`with_ai`], with a cloud provider chosen. Its model is a fake still.
+fn with_cloud(name: &str) -> (Fixture, SessionId) {
+    let (mut f, s) = with_ai(name);
+    f.app.settings.ai.provider = ProviderKind::Anthropic;
+    f.app.settle_ai();
+    f.app.ai.model = Some(std::sync::Arc::new(
+        Fake::answering("ls\nLists files.").kind(ProviderKind::Anthropic),
+    ));
+    (f, s)
+}
+
+#[test]
+fn a_cloud_request_is_shown_first_and_sent_once_agreed() {
+    let (mut f, s) = with_cloud("ai-preview");
+    f.send(vec![Message::Ai(AiMessage::Ask)]);
+    f.ai_on(s, AiOn::Pick("Free up disk space"));
+    assert!(f.block(s).is_some_and(|b| b.previewing()), "not sent yet");
+    // The Return that asked is not also the one that sends.
+    f.key(Key::Named(Named::Enter), Modifiers::empty());
+    assert!(f.block(s).is_some_and(|b| b.previewing()));
+    // Esc goes back to the words, and nothing was sent.
+    f.key(Key::Named(Named::Escape), Modifiers::empty());
+    assert!(f.block(s).is_some_and(|b| b.has_field()));
+    assert!(f.app.safe.ai_requests.is_empty());
+    f.ai_on(s, AiOn::Submit);
+    f.ai_on(s, AiOn::Send);
+    f.model_says(s, AiEvent::Failed(AiError::Refused));
+    let noted = &f.app.safe.ai_requests;
+    assert_eq!(noted[0].provider, ProviderKind::Anthropic);
+    // Once per opening.
+    f.ai_on(s, AiOn::Retry);
+    assert!(f.block(s).is_some_and(|b| b.work().is_some()));
+}
+
+#[test]
+fn an_explanation_from_the_cloud_shows_the_masked_text() {
+    let (mut f, s) = with_cloud("ai-preview-text");
+    f.prints(s, "DB_PASSWORD=hunter2hunter2\r\n");
+    f.send(vec![
+        Message::Session(s, crate::session::Message::SelectAll),
+        Message::Ai(AiMessage::Selected(s, TaskKind::Explain)),
+    ]);
+    let Some(Stage::Preview { sends, .. }) = f.block(s).map(|b| &b.stage) else {
+        panic!("a preview")
+    };
+    assert!(sends.text.contains("DB_PASSWORD=‹secret›"), "{sends:?}");
+    assert!(!sends.text.contains("hunter2"));
+    f.ai_on(s, AiOn::Cancel);
+    assert!(f.block(s).is_none());
+    assert!(f.app.safe.ai_requests.is_empty());
+}
+
+#[test]
+fn with_the_preview_switched_off_it_is_sent_at_once() {
+    let (mut f, s) = with_cloud("ai-no-preview");
+    f.send(vec![Message::Settings(Pref::PreviewCloud(false))]);
+    assert!(f.app.ai.model.is_some(), "the same model");
+    f.send(vec![Message::Ai(AiMessage::Ask)]);
+    f.ai_on(s, AiOn::Pick("Free up disk space"));
+    assert!(f.block(s).is_some_and(|b| b.work().is_some()));
+}
+
+/// An answer from this computer doesn't agree to sending the same text
+/// to a service chosen after it.
+#[test]
+fn choosing_another_provider_asks_again_and_forgets_the_last() {
+    let (mut f, s) = with_ai("ai-switch");
+    f.prints(s, FAILED);
+    f.send(vec![Message::Ai(AiMessage::FixFailed(s))]);
+    assert!(f.block(s).is_some_and(|b| b.source == "On this Mac"));
+    f.model_says(s, AiEvent::Failed(AiError::Other));
+    let round = f.app.ai.round();
+    f.send(vec![Message::Settings(Pref::Provider(
+        ProviderKind::Anthropic,
+    ))]);
+    assert!(f.app.ai.model.is_none() && f.app.ai.status.is_none());
+    // What was still being looked up about the last one says nothing.
+    f.send(vec![Message::Ai(AiMessage::Checked(
+        round,
+        Availability::Ready,
+        super::ai::Then::Show,
+    ))]);
+    assert!(f.app.ai.status.is_none());
+    f.ai_on(s, AiOn::Retry);
+    assert!(f.block(s).is_some_and(|b| b.previewing()));
+    // And a preview for one is not a preview for the next.
+    f.send(vec![Message::Settings(Pref::Provider(
+        ProviderKind::LocalServer,
+    ))]);
+    assert!(f.block(s).is_none());
+}
+
+#[test]
+fn a_provider_not_set_up_opens_its_settings_instead() {
+    let (mut f, s) = with_cloud("ai-not-set-up");
+    f.prints(s, FAILED);
+    f.send(vec![Message::Ai(AiMessage::FixFailed(s))]);
+    let round = f.app.ai.round();
+    f.send(vec![Message::Ai(AiMessage::Checked(
+        round,
+        Availability::Unavailable(Unready::NotSetUp),
+        super::ai::Then::Preview(s),
+    ))]);
+    assert!(f.block(s).is_none() && f.app.settings_open());
+}
+
+#[test]
+fn a_typed_key_is_kept_nowhere_but_the_keychain() {
+    let (mut f, _) = with_cloud("ai-key");
+    let save = |f: &mut Fixture| {
+        crate::screen::settings::update(&mut f.app.preferences, &f.app.settings, Pref::SaveKey)
+    };
+    f.send(vec![Message::Settings(Pref::Key("  ".into()))]);
+    assert!(matches!(
+        save(&mut f),
+        crate::screen::settings::Action::None
+    ));
+    f.send(vec![Message::Settings(Pref::Key(" made-up ".into()))]);
+    assert!(matches!(
+        save(&mut f),
+        crate::screen::settings::Action::Ai(AiAction::SaveKey(k)) if k == "made-up"
+    ));
+    assert!(!format!("{:?}", f.app.preferences).contains("made-up"));
+    assert!(!format!("{:?}", f.app.settings).contains("made-up"));
+    // Left unsaved, it goes with the dialog.
+    f.send(vec![
+        Message::Settings(Pref::Key("made-up".into())),
+        Message::Settings(Pref::Close),
+    ]);
+    assert!(!format!("{:?}", f.app.preferences).contains("made-up"));
 }
 
 #[test]

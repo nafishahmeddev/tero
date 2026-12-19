@@ -115,21 +115,38 @@ pub fn run(provider: Arc<dyn Provider>, task: Task, cancel: CancelToken) -> BoxS
 | **OpenAI-compatible cloud** | Cloud | URL, API key and model | |
 
 API keys are kept in the system keychain (`dev.tero.ssh`, account
-`ai:<kind>`), like saved passwords. They are never written to
+`ai:<host and port>`), like saved passwords. They are never written to
 settings, and never kept in the safe file, so sharing a safe never
-shares a key. Settings hold only the kind, URL and model name.
+shares a key. A key belongs to the address it was saved for: at another
+address there is none. Settings hold only the kind, URL and model name.
+
+As built (`provider/http.rs`, `anthropic.rs`, `openai.rs`, `sse.rs`,
+`address.rs`):
+
+- **Addresses:** `http://` is accepted only for this computer and its
+  network; anywhere else needs `https://`. A local server whose address
+  is outside the network counts as a cloud model: the preview shows.
+- **Connections:** one per question, over HTTP/1.1, closed after it.
+  Dropping the answer closes it at once. Redirects are not followed.
+- **Whole answers only:** a stream cut off, or stopped at its length
+  limit, is an error, so half a command is never offered.
+- **Anthropic:** the model starts as `claude-opus-5-5` and can be
+  changed; requests ask for low effort, for a quick first word. A
+  request the service declines shows as refused; it is not put to
+  another model.
+- **Certificates:** the system's own, so a company's certificate works.
 
 ### What the app adds
 
 - `tero-term`: shell integration marks (OSC 133 A/B/C/D) are parsed. The terminal then knows each command's text, output range and exit status when the shell reports them. Without the marks, Fix works on a selection only (see Fix).
 - `tero-core::model::Host`: a new field `ai: AiPolicy`, either `Allow` or `NeverSend`. It defaults to `Allow`, and is serialised only when it is `NeverSend`.
-- `tero-core::settings`: a new `ai: AiSettings` with `enabled: bool` (default `false`). `provider` and `preview_cloud` (default `true`) come with the HTTP providers.
+- `tero-core::settings`: a new `ai: AiSettings` with `enabled` (default `false`), `provider`, each provider's own address and model, and `preview_cloud` (default `true`).
 - **Audit:**
   - Each send adds an `audit::Record` to the open safe: time, host id, task kind, provider kind, bytes sent, secrets masked and outcome.
   - It holds no text. It is encrypted with the safe, and Settings › AI shows a count.
 - `tero-app`: `assist.rs` (a block's state and rules, no drawing), `app/ai.rs` (handlers), `screen/ai.rs` (the dock) and the Settings › AI section.
 
-### Dependencies (to be approved before adding)
+### Dependencies (approved 2026-12-19)
 
 | Need | Candidate | Why | Size check |
 | --- | --- | --- | --- |
@@ -203,20 +220,15 @@ use tokens and theme roles only.
 
 ### 1. Settings › AI (a new section after Terminal, icon `sparkles`)
 
-Built now: the switch, "On this Mac" with its state, Connection, Where
-your text goes, and Sent so far. The rows that choose and set up another
-provider, and the cloud preview, come with the HTTP providers; until then
-nothing offers a choice of one.
-
 | Row | Control | States |
 | --- | --- | --- |
 | **AI assistance** | Switch | Off (default): the rows below are hidden, and the description reads "Explain output, fix failed commands and ask for commands. Nothing runs without you." |
-| **Provider** (group "Model") | `select` with On this Mac, Local server, Anthropic, OpenAI-compatible | On this Mac is disabled where it is unavailable. Its note gives the reason: "Needs a Mac with Apple Intelligence turned on" or "Not available on this system". |
+| **Provider** (group "Model") | `select` with On this Mac, Local server, Anthropic, OpenAI-compatible | On this Mac is offered only on a Mac with Apple silicon. Its note gives the reason when it can't be used yet. |
 | **Server address** | Text field (Local server and OpenAI-compatible) | Placeholder `http://localhost:11434/v1`. It is checked as a URL, with an error under the field. |
-| **Model name** | Text field | Placeholder `llama3.2`. Required for every kind except On this Mac. |
-| **API key** | Secret field with reveal (cloud kinds) | Saved to the keychain when the field is left. A saved key shows as "Saved in Keychain", with a Remove button. |
-| **Connection** | Test button | Busy while it runs ("Testing…"), then "Works · 0.8 s to first word", or the error's wording. |
-| **Show what's sent to cloud models** | Switch, on by default | Hidden for On this Mac. |
+| **Model name** | Text field | Placeholder `llama3.2`. Anthropic's starts as `claude-opus-5-5`. Required for every kind except On this Mac. |
+| **API key** | Secret field with reveal (cloud kinds) | Saved to the keychain with Save or Enter. A saved key shows as "Saved in Keychain", with a Remove button. |
+| **Connection** | Test button | Busy while it runs ("Testing…"), then "Works · 0.8 s to first word", or the error in a few words ("Key refused"). Off until the model is set up. |
+| **Show what's sent to cloud models** | Switch, on by default | Shown only when text would leave this network. |
 | **Where your text goes** | Info line | "Stays on this Mac", "Goes to localhost:11434" or "Goes to Anthropic". |
 | **Sent so far** | Count and Clear | "14 requests from this safe" and "Clear record". |
 
@@ -238,6 +250,7 @@ sessions is off, with the reason given (see below).
 
 | Where | Item | Enabled when | Otherwise |
 | --- | --- | --- | --- |
+| Terminal context menu | **Paste** (`clipboard`) ⌘V, Ctrl+Shift+V | The session is live | Disabled |
 | Terminal context menu | **Explain** (`sparkles`) | Text is selected | Hidden with no selection |
 | Terminal context menu | **Suggest a fix** (`sparkles`) | Text is selected | Hidden |
 | Under the terminal, where "Session ended" shows | Line: **"Command failed · Exit n"**, then **Suggest a fix** and a dismiss × | Shell marks reported a non-zero exit for the last command. It clears when the next command starts. | Not shown |
@@ -285,15 +298,16 @@ opening one closes the other and the find bar. Look: design-system.md,
     has the terminal.
 - **Error:** the error's wording, and Try again.
 - **Cloud preview** (setting on): "Sends your words and the host's OS and
-  shell to Anthropic", with Cancel and Send. Once per opening.
+  shell to Anthropic", with Cancel and Send. Once per opening. Enter sends once it has shown for half a second;
+  Esc goes back to the words.
 
 **Explain and Suggest a fix**
 
 - **First line:** "Explain this" or "Why did this fail?", then a chip with
   what it is about (the failed command in monospace, or "4 lines of
   output"), then where the answer comes from ("On this Mac") and ×.
-- **Preview** (cloud only, setting on): "Sends this to Anthropic", the
-  exact text in a monospace well with masked secrets as a "secret" chip,
+- **Preview** (cloud only, setting on): "Sends this and the host's name, OS
+  and shell to Anthropic", the exact text in a monospace well with masked secrets as a "secret" chip,
   the counts ("5 lines · 1 secret masked"), Cancel and Send.
 - **Streaming:** the answer as it arrives, in plain text with code spans,
   the newest letters fading in behind an accent caret; Stop on the

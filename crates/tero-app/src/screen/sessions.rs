@@ -1240,6 +1240,12 @@ pub fn menu<'a>(target: MenuFor, tabs: &'a Tabs, cx: Context<'a>) -> Option<Elem
                     .into(),
             );
             entries.push(
+                MenuItem::new(Icon::Paste, "Paste")
+                    .shortcut(keys(&["⌘", "V"], &["Ctrl", "Shift", "V"]))
+                    .on_press_maybe(s.is_live().then(|| act(Action::Paste)))
+                    .into(),
+            );
+            entries.push(
                 MenuItem::new(Icon::Search, "Find")
                     .shortcut(keys(&["⌘", "F"], &["Ctrl", "Shift", "F"]))
                     .on_press(act(Action::Find))

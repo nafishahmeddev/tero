@@ -87,6 +87,7 @@ icons! {
     Night => "moon",
     Palette => "palette",
     ParentFolder => "folder-tree",
+    Paste => "clipboard",
     PathSeparator => "slash",
     RemoteTunnel => "ethernet-port",
     Reset => "eraser",

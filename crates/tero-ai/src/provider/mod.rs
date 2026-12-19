@@ -2,9 +2,14 @@
 //! text; everything else (what is sent, how the answer is read and rated)
 //! is [`crate::run`]'s, so every provider keeps the same rules.
 
+pub mod address;
+mod anthropic;
 pub mod fake;
+mod http;
 #[cfg(target_os = "macos")]
 pub mod on_device;
+mod openai;
+mod sse;
 
 use crate::AiError;
 use crate::prompt::Prompt;
@@ -95,6 +100,41 @@ pub fn system() -> Arc<dyn Provider> {
     return Arc::new(on_device::OnDevice);
     #[cfg(not(target_os = "macos"))]
     Arc::new(NoModel)
+}
+
+/// Reads a provider's API key when a request needs it. It may block.
+pub type KeySource = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// A model reached over HTTP: `model` at `address`. The key is read when
+/// first needed; nothing connects until the first question.
+pub fn http(
+    kind: ProviderKind,
+    address: address::Address,
+    model: String,
+    key: Option<KeySource>,
+) -> Arc<dyn Provider> {
+    Arc::new(http::Http::new(kind, address, model, key))
+}
+
+/// Stands in where a provider still lacks an address or a model.
+pub fn not_set_up(kind: ProviderKind) -> Arc<dyn Provider> {
+    Arc::new(NotSetUp(kind))
+}
+
+struct NotSetUp(ProviderKind);
+
+#[async_trait::async_trait]
+impl Provider for NotSetUp {
+    fn kind(&self) -> ProviderKind {
+        self.0
+    }
+    async fn availability(&self) -> Availability {
+        Availability::Unavailable(Unready::NotSetUp)
+    }
+    fn generate(&self, _: Prompt) -> BoxStream<'static, Result<String, AiError>> {
+        use futures::StreamExt;
+        futures::stream::iter([Err(AiError::Unavailable)]).boxed()
+    }
 }
 
 /// Stands in on a system that has no model of its own.

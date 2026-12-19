@@ -3,7 +3,7 @@
 use crate::app::{AiMessage, AiOn as On, Message};
 use crate::assist::{self, About, Block, Chip, Stage, Suggestion, Use};
 use crate::session::Session;
-use tero_ai::{TaskKind, danger};
+use tero_ai::{TaskKind, danger, mask};
 use tero_ui::components::{
     AskBar, AskState, CardAbout, CardBody, CardKind, CommandAnswer, Exchange, Risk, failed_line,
 };
@@ -18,8 +18,6 @@ const PICKS: [&str; 3] = [
     "Free up disk space",
     "Show failed services",
 ];
-
-const SOURCE: &str = "On this Mac";
 
 /// What docks under `s`'s terminal, if anything. `t` is the blocks'
 /// clock.
@@ -63,6 +61,11 @@ fn block<'a>(s: &'a Session, b: &'a Block, t: f32, theme: &Theme) -> Element<'a,
                     message: e.words(TaskKind::Ask).into(),
                     on_retry: on(On::Retry),
                 },
+                Stage::Preview { sends, .. } => AskState::Preview {
+                    sends: &sends.to,
+                    on_send: on(On::Send),
+                    on_cancel: on(On::Cancel),
+                },
                 // An Ask never explains, and closes with its session.
                 Stage::Typing | Stage::Explained(_) | Stage::Closed => AskState::Typing {
                     picks: PICKS.map(|p| (p, on(On::Pick(p)))).to_vec(),
@@ -84,7 +87,7 @@ fn block<'a>(s: &'a Session, b: &'a Block, t: f32, theme: &Theme) -> Element<'a,
                 Chip::Command(c) => CardAbout::Command(c),
                 Chip::Selected(n) => CardAbout::Output(n),
             },
-            source: SOURCE,
+            source: &b.source,
             cut: cut.as_deref(),
             body: match &b.stage {
                 Stage::Working { text, last, .. } => CardBody::Streaming {
@@ -107,6 +110,14 @@ fn block<'a>(s: &'a Session, b: &'a Block, t: f32, theme: &Theme) -> Element<'a,
                 Stage::Failed(e) => CardBody::Failed {
                     message: e.words(b.kind()).into(),
                     on_retry: on(On::Retry),
+                },
+                Stage::Preview { sends, .. } => CardBody::Preview {
+                    text: &sends.text,
+                    mark: mask::MARK,
+                    counts: &sends.counts,
+                    to: &sends.to,
+                    on_send: on(On::Send),
+                    on_cancel: on(On::Cancel),
                 },
                 Stage::Typing | Stage::Closed => CardBody::Closed,
             },

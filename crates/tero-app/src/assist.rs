@@ -4,8 +4,12 @@
 use crate::session::Session;
 use iced::task::Handle;
 use std::time::{Duration, Instant};
+use tero_ai::ProviderKind;
+use tero_ai::provider::address::Address;
 use tero_ai::{AiError, AiPolicy, Answer, Event, Task, TaskKind, danger};
 use tero_core::safe::Lookup;
+use tero_core::settings::AiSettings;
+use tero_ui::format::count;
 use uuid::Uuid;
 
 /// How long an answer shows before Return acts on it, so a Return
@@ -35,6 +39,86 @@ pub fn allowed(enabled: bool, host: Option<Uuid>, safe: Lookup<'_>) -> Use {
     match policy {
         AiPolicy::Allow => Use::Allowed,
         AiPolicy::NeverSend => Use::Never,
+    }
+}
+
+/// The name of the model's provider, as an answer says where it came
+/// from.
+pub fn source(ai: &AiSettings) -> String {
+    match ai.provider {
+        ProviderKind::OnDevice => "On this Mac".to_owned(),
+        ProviderKind::LocalServer => "Local server".to_owned(),
+        ProviderKind::Anthropic => "Anthropic".to_owned(),
+        ProviderKind::CloudCompatible => host(ai).unwrap_or_else(|| "OpenAI-compatible".to_owned()),
+    }
+}
+
+/// Where requests go, for a provider that isn't on this computer and
+/// has an address: "Anthropic", "localhost:11434".
+pub fn goes_to(ai: &AiSettings) -> Option<String> {
+    match ai.provider {
+        ProviderKind::OnDevice => None,
+        ProviderKind::Anthropic => Some("Anthropic".to_owned()),
+        ProviderKind::LocalServer | ProviderKind::CloudCompatible => host(ai),
+    }
+}
+
+fn host(ai: &AiSettings) -> Option<String> {
+    let at: Address = ai.address()?.ok()?;
+    Some(at.authority().to_owned())
+}
+
+/// What a request sends, shown before it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// What goes besides `text`, and where.
+    pub to: String,
+    /// The exact text, with its secrets masked. Empty for Ask, whose
+    /// words are on screen.
+    pub text: String,
+    /// "5 lines · 1 secret masked".
+    pub counts: String,
+}
+
+impl Preview {
+    pub fn of(task: &Task, to: &str) -> Self {
+        let masked = match task.masked() {
+            0 => "no secrets found".to_owned(),
+            n => format!("{} masked", count(n, "secret")),
+        };
+        let text = match task {
+            Task::Ask { .. } => {
+                let mut to = format!("Sends your words and the host's OS and shell to {to}");
+                if task.masked() > 0 {
+                    to = format!("{to} · {masked}");
+                }
+                return Self {
+                    to,
+                    text: String::new(),
+                    counts: String::new(),
+                };
+            }
+            Task::Explain { text, .. } => text.text().to_owned(),
+            Task::Fix {
+                command,
+                output,
+                exit,
+                ..
+            } => [
+                command.as_ref().map(|c| c.text().to_owned()),
+                Some(output.text().to_owned()),
+                exit.map(|e| format!("Exit status: {e}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        };
+        Self {
+            to: format!("Sends this and the host's name, OS and shell to {to}"),
+            counts: format!("{} · {masked}", count(text.lines().count(), "line")),
+            text,
+        }
     }
 }
 
@@ -73,6 +157,11 @@ pub struct Suggestion {
 pub enum Stage {
     /// Writing the request (Ask).
     Typing,
+    /// Shown what would be sent, and not sent yet.
+    Preview {
+        sends: Preview,
+        since: Instant,
+    },
     /// The model is working; `text` is the answer so far.
     Working {
         text: String,
@@ -112,14 +201,16 @@ impl Work {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
     pub kind: TaskKind,
+    pub provider: ProviderKind,
     pub bytes: usize,
     pub masked: usize,
 }
 
 impl Sent {
-    pub fn of(task: &Task) -> Self {
+    pub fn of(task: &Task, provider: ProviderKind) -> Self {
         Self {
             kind: task.kind(),
+            provider,
             bytes: task.len(),
             masked: task.masked(),
         }
@@ -132,6 +223,11 @@ pub struct Block {
     pub stage: Stage,
     /// The block has the keyboard, not the terminal above it.
     pub keyboard: bool,
+    /// The person has seen what this block sends, and sent it. Holds
+    /// until it closes or another provider is chosen.
+    pub agreed: bool,
+    /// Who answers: the provider its last request went to.
+    pub source: String,
 }
 
 impl Block {
@@ -142,10 +238,13 @@ impl Block {
             },
             stage: Stage::Typing,
             keyboard: true,
+            agreed: false,
+            source: String::new(),
         }
     }
 
-    pub fn about(chip: Chip, cut: Option<String>, task: Task, work: Work) -> Self {
+    /// About output, with nothing sent yet.
+    pub fn about(chip: Chip, cut: Option<String>, task: Task) -> Self {
         Self {
             about: About::Output {
                 chip,
@@ -154,8 +253,9 @@ impl Block {
             },
             stage: Stage::Typing,
             keyboard: true,
+            agreed: false,
+            source: String::new(),
         }
-        .working(work)
     }
 
     pub fn kind(&self) -> TaskKind {
@@ -178,9 +278,31 @@ impl Block {
         }
     }
 
-    pub fn working(mut self, work: Work) -> Self {
-        self.start(work);
-        self
+    /// Shows what would be sent.
+    pub fn preview(&mut self, sends: Preview) {
+        self.keyboard = true;
+        self.stage = Stage::Preview {
+            sends,
+            since: Instant::now(),
+        };
+    }
+
+    pub fn previewing(&self) -> bool {
+        matches!(self.stage, Stage::Preview { .. })
+    }
+
+    /// Whether Return sends what is shown: once there was time to read
+    /// it, so the Return that asked never also sends.
+    pub fn return_sends(&self, now: Instant) -> bool {
+        matches!(&self.stage, Stage::Preview { since, .. }
+            if now.saturating_duration_since(*since) >= READ_FIRST)
+    }
+
+    /// Gives up sending. Ask goes back to its words; `false`: nothing is
+    /// left to show.
+    pub fn take_back(&mut self) -> bool {
+        self.stage = Stage::Typing;
+        self.has_field()
     }
 
     pub fn start(&mut self, work: Work) {
@@ -262,7 +384,7 @@ impl Block {
     pub fn session_closed(mut self) -> Option<Self> {
         self.keyboard = false;
         match &self.stage {
-            _ if self.has_field() => None,
+            _ if self.has_field() || self.previewing() => None,
             Stage::Working { .. } if self.kind() == TaskKind::Ask => None,
             Stage::Working { .. } => {
                 self.stage = Stage::Closed;
@@ -335,6 +457,7 @@ mod tests {
         let (_, handle) = iced::Task::<()>::none().abortable();
         let sent = Sent {
             kind: TaskKind::Ask,
+            provider: ProviderKind::OnDevice,
             bytes: 0,
             masked: 0,
         };
@@ -354,7 +477,12 @@ mod tests {
         } else {
             Task::Explain { text, host }
         };
-        Block::about(Chip::Selected("1 line".into()), None, task, work(1))
+        working(Block::about(Chip::Selected("1 line".into()), None, task))
+    }
+
+    fn working(mut b: Block) -> Block {
+        b.start(work(1));
+        b
     }
 
     fn command(line: &str) -> Event {
@@ -376,12 +504,12 @@ mod tests {
 
     #[test]
     fn return_waits_for_the_answer_to_be_read_and_never_takes_a_dangerous_one() {
-        let mut b = Block::ask().working(work(1));
+        let mut b = working(Block::ask());
         b.on_event(1, command("df -h"));
         let now = Instant::now();
         assert!(b.on_return(now).is_none(), "it has only just come");
         assert!(b.on_return(now + READ_FIRST).is_some());
-        let mut b = Block::ask().working(work(1));
+        let mut b = working(Block::ask());
         b.on_event(1, command("rm -rf /srv"));
         assert!(b.on_return(now + READ_FIRST * 10).is_none());
         assert!(b.command().is_some(), "its button still offers it");
@@ -389,7 +517,8 @@ mod tests {
 
     #[test]
     fn pieces_of_an_earlier_request_are_ignored() {
-        let mut b = Block::ask().working(work(2));
+        let mut b = Block::ask();
+        b.start(work(2));
         assert_eq!(b.on_event(1, command("ls")), None);
         assert!(b.work().is_some());
         assert_eq!(b.on_event(2, command("ls")), Some(Ok(())));
@@ -410,7 +539,7 @@ mod tests {
 
     #[test]
     fn stopping_keeps_what_is_worth_keeping() {
-        let mut ask = Block::ask().working(work(1));
+        let mut ask = working(Block::ask());
         assert!(ask.stop());
         assert!(matches!(ask.stage, Stage::Typing), "back to the words");
         let mut explain = output(false);
@@ -429,7 +558,7 @@ mod tests {
         assert!(matches!(closed.stage, Stage::Closed));
         assert!(closed.work().is_none(), "the model is stopped");
         assert!(Block::ask().session_closed().is_none());
-        assert!(Block::ask().working(work(1)).session_closed().is_none());
+        assert!(working(Block::ask()).session_closed().is_none());
         let mut answered = output(false);
         answered.on_event(
             1,
@@ -442,10 +571,62 @@ mod tests {
 
     #[test]
     fn a_failed_ask_keeps_its_field_to_reword() {
-        let mut b = Block::ask().working(work(1));
+        let mut b = working(Block::ask());
         assert!(!b.has_field());
         b.on_event(1, Event::Failed(AiError::Refused));
         assert!(b.has_field());
+    }
+
+    #[test]
+    fn a_preview_shows_all_that_goes_with_its_secrets_masked() {
+        let prepared = |s: &str, from| prepare(s, from, AiPolicy::Allow).expect("prepared");
+        let fix = Task::Fix {
+            command: Some(prepared("deploy --token=abcdefgh1234", Source::Line)),
+            output: prepared("denied\nstopped", Source::Output),
+            exit: Some(5),
+            host: HostFacts::default(),
+        };
+        let p = Preview::of(&fix, "Anthropic");
+        assert_eq!(
+            p.text,
+            "deploy --token=‹secret›\ndenied\nstopped\nExit status: 5"
+        );
+        assert_eq!(p.counts, "4 lines · 1 secret masked");
+        assert_eq!(
+            p.to,
+            "Sends this and the host's name, OS and shell to Anthropic"
+        );
+        let ask = |words| Task::Ask {
+            words: prepared(words, Source::Line),
+            host: HostFacts::default(),
+        };
+        let plain = Preview::of(&ask("disk space"), "Anthropic").to;
+        assert_eq!(
+            plain,
+            "Sends your words and the host's OS and shell to Anthropic"
+        );
+        let secret = Preview::of(&ask("log in with token=abcdefgh1234"), "Anthropic").to;
+        assert!(secret.ends_with("· 1 secret masked"), "{secret}");
+    }
+
+    #[test]
+    fn a_preview_waits_to_be_read_and_can_be_taken_back() {
+        let sends = || Preview {
+            to: String::new(),
+            text: String::new(),
+            counts: String::new(),
+        };
+        let mut ask = Block::ask();
+        ask.preview(sends());
+        let now = Instant::now();
+        assert!(!ask.return_sends(now) && ask.return_sends(now + READ_FIRST));
+        assert!(!ask.has_field() && ask.work().is_none());
+        assert!(ask.take_back(), "back to the words");
+        let mut explain = output(false);
+        explain.preview(sends());
+        assert!(!explain.take_back());
+        explain.preview(sends());
+        assert!(explain.session_closed().is_none(), "nothing was sent");
     }
 
     #[test]

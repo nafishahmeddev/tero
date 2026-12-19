@@ -110,11 +110,6 @@ pub fn switch<'a, M: 'a>(on: bool, on_toggle: impl Fn(bool) -> M + 'a) -> Elemen
         .into()
 }
 
-/// A [`switch`] that can't be changed now; its row says why.
-pub fn switch_off<'a, M: 'a>(on: bool) -> Element<'a, M> {
-    toggler(on).size(tokens::size::SWITCH).into()
-}
-
 /// `−  value  +` on one track, as a segmented control is: the buttons
 /// light on hover inside it, the value between them. Either button is
 /// disabled at its limit (`None`).

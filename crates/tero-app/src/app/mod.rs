@@ -26,7 +26,7 @@ mod tabs;
 mod update;
 mod view;
 mod workspaces;
-pub use ai::{Message as AiMessage, On as AiOn, Test as AiTest};
+pub use ai::{KeyState as AiKey, Message as AiMessage, On as AiOn, Test as AiTest};
 pub use workspaces::{Rename, WorkspaceMessage};
 
 use crate::look::{self, LookEdit};

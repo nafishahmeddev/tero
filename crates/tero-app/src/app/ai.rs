@@ -3,7 +3,7 @@
 //! request and no clock. An answer goes to the clipboard, or to the
 //! prompt without Return; nothing here can run one.
 use super::{App, Message as AppMessage, Screen};
-use crate::assist::{self, About, Block, Chip, Sent, Stage, Use, Work};
+use crate::assist::{self, About, Block, Chip, Preview, Sent, Stage, Use, Work};
 use crate::screen::{ai::ASK_FIELD, settings};
 use crate::session::{self, Session, SessionId};
 use iced::Task;
@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 use tero_ai::audit::{Outcome, Record};
 use tero_ai::provider;
 use tero_ai::{
-    AiError, AiPolicy, Availability, CancelToken, Event, HostFacts, Prepared, Provider, Source,
-    TaskKind, prepare,
+    AiError, AiPolicy, Availability, CancelToken, Event, HostFacts, Prepared, Provider,
+    ProviderKind, Source, TaskKind, prepare,
 };
+use tero_core::keychain::ApiKey;
+use tero_core::settings::AiSettings;
 use tero_ui::tokens;
 
 /// How often Settings › AI looks again while the model isn't ready.
@@ -25,8 +27,6 @@ pub const RECHECK: Duration = Duration::from_secs(2);
 pub enum Message {
     /// Open Ask on the session in front (⌘I, the title bar).
     Ask,
-    /// The model was looked at again before opening Ask.
-    AskChecked(SessionId, Availability),
     /// Explain, or look for a fix in, the selected text.
     Selected(SessionId, TaskKind),
     /// Look for a fix for the command that failed.
@@ -40,8 +40,33 @@ pub enum Message {
     Frame,
     /// Look whether the model is ready.
     Check,
-    Checked(Availability),
-    Tested(Result<Duration, AiError>),
+    /// What the look numbered `.0` found, and what it was for.
+    Checked(u64, Availability, Then),
+    Tested(u64, Result<Duration, AiError>),
+    /// Whether this service's key is in the keychain.
+    KeyFound(ApiKey, bool),
+    /// A key was saved or removed, or couldn't be.
+    KeyChanged(Result<(), String>),
+}
+
+/// What a look at the model was for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    Show,
+    /// Open Ask if it is ready.
+    Ask(SessionId),
+    /// Keep the preview on this session if it is ready.
+    Preview(SessionId),
+}
+
+/// Whether the chosen service's key is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyState {
+    /// Not looked at yet.
+    #[default]
+    Unknown,
+    Missing,
+    Saved,
 }
 
 /// What can be done to a block.
@@ -54,6 +79,10 @@ pub enum On {
     Field,
     Stop,
     Retry,
+    /// Send what the preview shows.
+    Send,
+    /// Don't: back to the words, or close.
+    Cancel,
     /// Back to the words that were asked.
     Edit,
     Put,
@@ -83,6 +112,12 @@ pub struct Ai {
     /// Whether it was ready when last looked at.
     pub(super) status: Option<Availability>,
     pub(super) test: Test,
+    pub(super) key: KeyState,
+    /// The provider `model`, `status`, `test` and `key` are about.
+    about: AiSettings,
+    /// Raised when they are forgotten, so an answer about an earlier
+    /// provider is ignored.
+    round: u64,
     born: Instant,
     /// Seconds on the blocks' clock.
     pub(super) t: f32,
@@ -94,9 +129,55 @@ impl Default for Ai {
             model: None,
             status: None,
             test: Test::default(),
+            key: KeyState::default(),
+            about: connection(&AiSettings::default()),
+            round: 0,
             born: Instant::now(),
             t: tokens::ai::STILL,
         }
+    }
+}
+
+impl Ai {
+    #[cfg(test)]
+    pub(super) fn round(&self) -> u64 {
+        self.round
+    }
+
+    /// Forget the model and all that was learnt about it.
+    fn forget(&mut self) {
+        self.model = None;
+        self.status = None;
+        self.test = Test::default();
+        self.key = KeyState::default();
+        self.round += 1;
+    }
+}
+
+/// The part of the settings that says which model is used, and how it is
+/// reached.
+fn connection(ai: &AiSettings) -> AiSettings {
+    AiSettings {
+        enabled: false,
+        preview_cloud: true,
+        ..ai.clone()
+    }
+}
+
+/// The model the settings choose. Making it connects to nothing.
+fn chosen(ai: &AiSettings) -> Arc<dyn Provider> {
+    if ai.provider == ProviderKind::OnDevice {
+        return provider::system();
+    }
+    match (ai.address(), ai.model()) {
+        (Some(Ok(address)), Some(model)) => provider::http(
+            ai.provider,
+            address,
+            model.to_owned(),
+            ai.api_key()
+                .map(|k| -> provider::KeySource { Box::new(move || k.load()) }),
+        ),
+        _ => provider::not_set_up(ai.provider),
     }
 }
 
@@ -147,8 +228,23 @@ impl App {
     /// Keep every session to what the settings and its host allow:
     /// called when either may have changed.
     pub(super) fn settle_ai(&mut self) {
-        if !self.settings.ai.enabled {
-            self.ai = Ai::default();
+        let now = connection(&self.settings.ai);
+        let changed = self.ai.about != now;
+        if changed || !self.settings.ai.enabled {
+            self.ai.forget();
+            self.ai.about = now;
+        }
+        if changed {
+            // What was agreed to, or is shown as going to the one
+            // before, says nothing of this one.
+            for s in &mut self.sessions {
+                if let Some(b) = &mut s.ai {
+                    b.agreed = false;
+                    if b.previewing() && !b.take_back() {
+                        s.ai = None;
+                    }
+                }
+            }
         }
         let uses: Vec<Use> = self.sessions.iter().map(|s| self.ai_use(s)).collect();
         for (s, used) in self.sessions.iter_mut().zip(uses) {
@@ -169,31 +265,64 @@ impl App {
             if demo {
                 crate::shot::demo_model()
             } else {
-                provider::system()
+                chosen(&self.settings.ai)
             }
         });
         Some(model.clone())
     }
 
-    fn check_model(&mut self, then: fn(Availability) -> Message) -> Task<AppMessage> {
+    fn check_model(&mut self, then: Then) -> Task<AppMessage> {
+        let round = self.ai.round;
         match self.model() {
             Some(m) => Task::perform(async move { m.availability().await }, move |a| {
-                AppMessage::Ai(then(a))
+                AppMessage::Ai(Message::Checked(round, a, then))
             }),
             None => Task::none(),
+        }
+    }
+
+    /// Look for the chosen service's key, unless that is known.
+    fn look_for_key(&self) -> Task<AppMessage> {
+        let key = match self.settings.ai.api_key() {
+            Some(key) if self.ai.key == KeyState::Unknown && self.shooter.is_none() => key,
+            _ => return Task::none(),
+        };
+        let look = key.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || look.load().is_some())
+                    .await
+                    .unwrap_or(false)
+            },
+            move |found| AppMessage::Ai(Message::KeyFound(key.clone(), found)),
+        )
+    }
+
+    /// What a look at the model found.
+    fn checked(&mut self, a: Availability, then: Then) -> Task<AppMessage> {
+        self.ai.status = Some(a);
+        let ready = a == Availability::Ready;
+        match then {
+            Then::Show => Task::none(),
+            Then::Ask(id) if ready => self.open_ask(id),
+            Then::Ask(_) => self.show_ai_settings(),
+            Then::Preview(id) => {
+                let shown = self
+                    .session_mut(id)
+                    .and_then(|s| s.ai.as_ref())
+                    .is_some_and(Block::previewing);
+                if ready || !shown {
+                    return Task::none();
+                }
+                self.close_block(id);
+                self.show_ai_settings()
+            }
         }
     }
 
     pub(super) fn on_ai(&mut self, msg: Message) -> Task<AppMessage> {
         match msg {
             Message::Ask => return self.ask(),
-            Message::AskChecked(id, a) => {
-                self.ai.status = Some(a);
-                if a == Availability::Ready {
-                    return self.open_ask(id);
-                }
-                return self.show_ai_settings();
-            }
             Message::Selected(id, kind) => return self.about_selection(id, kind),
             Message::FixFailed(id) => return self.fix_failed(id),
             Message::DismissFailed(id) => {
@@ -204,17 +333,35 @@ impl App {
             Message::Block(id, on) => return self.on_block(id, on),
             Message::Reply(id, run, reply) => return self.on_reply(id, run, reply),
             Message::Frame => self.ai.t = self.ai.born.elapsed().as_secs_f32(),
-            Message::Check => return self.check_model(Message::Checked),
-            Message::Checked(a) => {
-                // Switched off while it was looking.
-                if self.settings.ai.enabled {
-                    self.ai.status = Some(a);
+            Message::Check => {
+                return Task::batch([self.check_model(Then::Show), self.look_for_key()]);
+            }
+            Message::Checked(round, a, then) => {
+                // Not if it was switched off, or another was chosen,
+                // while it was looking.
+                if self.settings.ai.enabled && round == self.ai.round {
+                    return self.checked(a, then);
                 }
             }
-            Message::Tested(r) => {
-                if self.ai.test == Test::Running {
+            Message::Tested(round, r) => {
+                if round == self.ai.round && self.ai.test == Test::Running {
                     self.ai.test = Test::Ended(r);
                 }
+            }
+            Message::KeyFound(key, found) => {
+                if self.settings.ai.api_key() == Some(key) {
+                    self.ai.key = if found {
+                        KeyState::Saved
+                    } else {
+                        KeyState::Missing
+                    };
+                }
+            }
+            Message::KeyChanged(result) => {
+                // Read anew, whatever became of it.
+                self.ai.forget();
+                self.on_keychain_done(result);
+                return self.on_ai(Message::Check);
             }
         }
         Task::none()
@@ -241,16 +388,9 @@ impl App {
         // other opens at once, so the next key typed is already the
         // field's.
         match self.ai.status {
-            Some(Availability::Unavailable(_)) => {
-                let Some(m) = self.model() else {
-                    return Task::none();
-                };
-                Task::perform(async move { m.availability().await }, move |a| {
-                    AppMessage::Ai(Message::AskChecked(id, a))
-                })
-            }
+            Some(Availability::Unavailable(_)) => self.check_model(Then::Ask(id)),
             _ => {
-                let look = self.check_model(Message::Checked);
+                let look = self.check_model(Then::Show);
                 Task::batch([self.open_ask(id), look])
             }
         }
@@ -301,13 +441,15 @@ impl App {
         }
     }
 
-    /// Esc on session `id`'s block: stop the model, or else close it.
+    /// Esc on session `id`'s block: stop the model, don't send what is
+    /// shown, or else close it.
     pub(super) fn escape_block(&mut self, id: SessionId) -> Task<AppMessage> {
-        let working = self
-            .session_mut(id)
-            .and_then(|s| s.ai.as_ref())
-            .is_some_and(|b| b.work().is_some());
-        self.on_block(id, if working { On::Stop } else { On::Close })
+        let on = match self.session_mut(id).and_then(|s| s.ai.as_ref()) {
+            Some(b) if b.work().is_some() => On::Stop,
+            Some(b) if b.previewing() => On::Cancel,
+            _ => On::Close,
+        };
+        self.on_block(id, on)
     }
 
     /// What Tero knows of the system behind a session. Nothing is
@@ -342,7 +484,7 @@ impl App {
     fn send(&mut self, id: SessionId, task: tero_ai::Task) -> Option<(Work, Task<AppMessage>)> {
         let model = self.model()?;
         let run = self.id();
-        let sent = Sent::of(&task);
+        let sent = Sent::of(&task, model.kind());
         let (replies, handle) = Task::run(replies(model, task), move |r| {
             AppMessage::Ai(Message::Reply(id, run, r))
         })
@@ -430,11 +572,8 @@ impl App {
         cut: Option<String>,
         task: tero_ai::Task,
     ) -> Task<AppMessage> {
-        let Some((work, replies)) = self.send(id, task.clone()) else {
-            return Task::none();
-        };
-        self.open_block(id, Block::about(chip, cut, task, work));
-        replies
+        self.open_block(id, Block::about(chip, cut, task));
+        self.submit(id)
     }
 
     fn on_block(&mut self, id: SessionId, on: On) -> Task<AppMessage> {
@@ -454,6 +593,19 @@ impl App {
                 return self.submit(id);
             }
             On::Submit | On::Retry => return self.submit(id),
+            On::Send => {
+                if b.previewing() {
+                    b.agreed = true;
+                    return self.submit(id);
+                }
+            }
+            On::Cancel => {
+                if b.take_back() {
+                    b.keyboard = true;
+                    return focus(ASK_FIELD);
+                }
+                self.close_block(id);
+            }
             On::Field => {
                 b.keyboard = true;
                 if b.has_field() {
@@ -491,7 +643,7 @@ impl App {
         Task::none()
     }
 
-    /// Send a block's request (again).
+    /// Send a block's request (again), or show first what it would send.
     fn submit(&mut self, id: SessionId) -> Task<AppMessage> {
         let Some(s) = self.asking_session(id) else {
             return Task::none();
@@ -509,10 +661,21 @@ impl App {
             },
             About::Output { task, .. } => (**task).clone(),
         };
+        let ai = &self.settings.ai;
+        if ai.previews() && !b.agreed {
+            let to = assist::goes_to(ai).unwrap_or_else(|| assist::source(ai));
+            let sends = Preview::of(&task, &to);
+            if let Some(b) = self.session_mut(id).and_then(|s| s.ai.as_mut()) {
+                b.preview(sends);
+            }
+            return self.check_model(Then::Preview(id));
+        }
+        let source = assist::source(ai);
         let Some((work, replies)) = self.send(id, task) else {
             return Task::none();
         };
         if let Some(b) = self.session_mut(id).and_then(|s| s.ai.as_mut()) {
+            b.source = source;
             b.start(work);
         }
         replies
@@ -535,15 +698,20 @@ impl App {
         }
     }
 
-    /// Return, where nothing else took it: the answer shown goes to the
-    /// prompt.
+    /// Return, where nothing else took it: the preview shown is sent, or
+    /// the answer shown goes to the prompt.
     pub(super) fn return_on_block(&mut self) -> Task<AppMessage> {
-        if let Some(id) = self.block_with_keyboard()
-            && self
-                .session_mut(id)
-                .and_then(|s| s.ai.as_ref())
-                .is_some_and(|b| b.on_return(Instant::now()).is_some())
-        {
+        let Some(id) = self.block_with_keyboard() else {
+            return Task::none();
+        };
+        let now = Instant::now();
+        let Some(b) = self.session_mut(id).and_then(|s| s.ai.as_ref()) else {
+            return Task::none();
+        };
+        if b.return_sends(now) {
+            return self.on_block(id, On::Send);
+        }
+        if b.on_return(now).is_some() {
             self.put_at_prompt(id);
         }
         Task::none()
@@ -620,15 +788,11 @@ impl App {
         if host.is_some_and(|h| self.safe.host(h).is_none()) {
             return;
         }
-        let provider = match &self.ai.model {
-            Some(m) => m.kind(),
-            None => return,
-        };
         self.safe.record_ai(Record {
             at: tero_core::history::now(),
             host: host.map_or_else(|| "local".to_owned(), |h| h.to_string()),
             task: sent.kind,
-            provider,
+            provider: sent.provider,
             bytes_sent: sent.bytes,
             masked: sent.masked,
             outcome,
@@ -651,16 +815,39 @@ impl App {
                     return Task::none();
                 };
                 self.ai.test = Test::Running;
-                Task::perform(time_to_first_word(m), |r| {
-                    AppMessage::Ai(Message::Tested(r))
+                let round = self.ai.round;
+                Task::perform(time_to_first_word(m), move |r| {
+                    AppMessage::Ai(Message::Tested(round, r))
                 })
             }
+            settings::AiAction::SaveKey(typed) => self.change_key(move |k| k.store(&typed)),
+            settings::AiAction::RemoveKey => self.change_key(|k| k.forget()),
             settings::AiAction::ClearRecord => {
                 self.safe.ai_requests.clear();
                 self.save();
                 Task::none()
             }
         }
+    }
+
+    /// Do `change` to the chosen service's saved key.
+    fn change_key(
+        &mut self,
+        change: impl FnOnce(&ApiKey) -> anyhow::Result<()> + Send + 'static,
+    ) -> Task<AppMessage> {
+        let Some(key) = self.settings.ai.api_key() else {
+            return Task::none();
+        };
+        self.ai.key = KeyState::Unknown;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || change(&key))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| format!("{e:#}")))
+            },
+            |r| AppMessage::Ai(Message::KeyChanged(r)),
+        )
     }
 
     /// Whether something AI moves on screen, and needs frames.
@@ -674,9 +861,11 @@ impl App {
             })
     }
 
-    /// Whether Settings › AI waits for the model to become ready.
+    /// Whether Settings › AI waits for the system to ready its model. The
+    /// other providers become ready by what is typed there.
     pub(super) fn awaits_model(&self) -> bool {
         self.settings.ai.enabled
+            && self.settings.ai.provider == ProviderKind::OnDevice
             && self.settings_open()
             && self.preferences.section == settings::Section::Ai
             && self.ai.status != Some(Availability::Ready)

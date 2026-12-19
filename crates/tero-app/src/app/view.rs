@@ -250,6 +250,7 @@ impl App {
                 settings::Ai {
                     status: self.ai.status,
                     test: self.ai.test,
+                    key: self.ai.key,
                     requests: self.safe.ai_requests.len(),
                 },
                 &self.installed_fonts,

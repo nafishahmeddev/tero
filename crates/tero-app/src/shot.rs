@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tero_ai::prompt::Prompt;
 use tero_ai::provider::fake::{Fake, Script};
-use tero_ai::{Provider, TaskKind};
+use tero_ai::{Provider, ProviderKind, TaskKind};
 use tero_core::settings::Appearance;
 use tero_ui::headless::Scrolled;
 
@@ -769,6 +769,85 @@ fn script(
             400,
             Some("ai-never"),
         ),
+        // Another provider: its setup, then what it would be sent.
+        89 => (
+            vec![
+                Message::Settings(settings::Message::Open),
+                Message::Settings(settings::Message::Section(settings::Section::Ai)),
+                Message::Settings(settings::Message::Provider(ProviderKind::LocalServer)),
+                Message::Settings(settings::Message::Address("localhost:11434/v1".into())),
+            ],
+            400,
+            Some("settings-ai-address"),
+        ),
+        90 => (
+            vec![
+                Message::Settings(settings::Message::Address("http://localhost:11434/v1".into())),
+                Message::Settings(settings::Message::ModelName("llama3.2".into())),
+                Message::Settings(settings::Message::Ai(settings::AiAction::Test)),
+            ],
+            1500,
+            Some("settings-ai-local"),
+        ),
+        91 => (
+            vec![
+                Message::Settings(settings::Message::Provider(ProviderKind::Anthropic)),
+                key_found(false),
+                Message::Settings(settings::Message::Key("not a real key".into())),
+            ],
+            400,
+            Some("settings-ai-key"),
+        ),
+        92 => (
+            vec![key_found(true), Message::Settings(settings::Message::Ai(settings::AiAction::Test))],
+            1500,
+            Some("settings-ai-cloud"),
+        ),
+        93 => (vec![], 100, Some("settings-ai-cloud-end")),
+        94 => (
+            [
+                vec![
+                    Message::Settings(settings::Message::Close),
+                    Message::Navigate(Screen::Hosts),
+                ],
+                target
+                    .map(|h| {
+                        vec![
+                            Message::Hosts(hosts::Message::Edit(h)),
+                            Message::Editor(editor::Message::NeverSend(false)),
+                            Message::Editor(editor::Message::Close),
+                        ]
+                    })
+                    .unwrap_or_default(),
+                vec![Message::Navigate(Screen::Sessions)],
+            ]
+            .concat(),
+            400,
+            None,
+        ),
+        95 => match app.active_id() {
+            Some(id) => (
+                vec![printed(id, SECRET_RUN), Message::Ai(AiMessage::FixFailed(id))],
+                400,
+                Some("ai-preview"),
+            ),
+            None => (vec![], 0, None),
+        },
+        96 => (
+            [
+                block(app, AiOn::Close),
+                vec![Message::Ai(AiMessage::Ask)],
+                block(app, AiOn::Pick("What's using port 8080?")),
+            ]
+            .concat(),
+            400,
+            None,
+        ),
+        97 => (
+            block(app, AiOn::Pick("What's using port 8080?")),
+            400,
+            Some("ai-ask-preview"),
+        ),
         _ => return None,
     })
 }
@@ -779,6 +858,20 @@ const FAILED_RUN: &str = "\x1b[2J\x1b[H\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\
 sudo systemctl restart ngnix\r\n\x1b]133;C\x07\
 Failed to restart ngnix.service: Unit ngnix.service not found.\r\n\x1b]133;D;5\x07\
 \x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07";
+
+/// The same, with a secret in what it prints.
+const SECRET_RUN: &str = "\x1b[2J\x1b[H\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07\
+./migrate.sh\r\n\x1b]133;C\x07\
+Connecting with DB_PASSWORD=correct-horse-battery\r\n\
+psql: error: connection to server at \"10.0.4.12\", port 5432 failed: Connection refused\r\n\x1b]133;D;2\x07\
+\x1b]133;A\x07\x1b[32mdeploy@api-prod-01\x1b[0m:\x1b[34m~\x1b[0m$ \x1b]133;B\x07";
+
+/// Whether the chosen service's key is saved, said without looking in
+/// the keychain.
+fn key_found(found: bool) -> Message {
+    let service = tero_core::keychain::ApiKey::of("api.anthropic.com");
+    Message::Ai(AiMessage::KeyFound(service, found))
+}
 
 /// `text` arriving in session `id`, as from its server.
 fn printed(id: session::SessionId, text: &str) -> Message {

@@ -142,10 +142,14 @@ pub enum Answer {
 pub enum AiError {
     #[error("This model isn't available right now.")]
     Unavailable,
-    #[error("Can't reach the model. Check the connection and try again.")]
+    #[error("Can't reach the model. Check the connection or the server address.")]
     Offline,
     #[error("The model's service refused the key. Check it in Settings › AI.")]
     Auth,
+    #[error("The service has no such model or address. Check them in Settings › AI.")]
+    NotFound,
+    #[error("The service isn't taking more requests now. Check your plan, or try again later.")]
+    Limit,
     #[error("The model took too long. Try again.")]
     Slow,
     #[error("The model didn't return a command. Try rewording.")]
@@ -159,6 +163,23 @@ pub enum AiError {
 }
 
 impl AiError {
+    /// In a few words, beside Settings' test of the model: the rows
+    /// around it are where it is put right.
+    pub fn short(self) -> &'static str {
+        match self {
+            AiError::Unavailable => "Not available",
+            AiError::Offline => "Can't reach it",
+            AiError::Auth => "Key refused",
+            AiError::NotFound => "No such model or address",
+            AiError::Limit => "Over its limit",
+            AiError::Slow => "Took too long",
+            AiError::Refused => "Didn't answer",
+            AiError::TooLong => "Too long to send",
+            AiError::Cancelled => "Stopped",
+            AiError::Other => "Something went wrong",
+        }
+    }
+
     /// The sentence shown for it under a request of `kind`.
     pub fn words(self, kind: TaskKind) -> String {
         match (self, kind) {
