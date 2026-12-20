@@ -50,9 +50,11 @@ mod question;
 mod quick_connect;
 mod reach;
 pub use reach::{Reachable, reachable};
+mod progress_line;
 mod route;
 mod segmented;
 mod select;
+mod session_bar;
 mod settings;
 mod setup;
 mod touched;
@@ -98,7 +100,7 @@ pub use connect::{
     ChallengeCard, HostKeyCard, SecretCard, challenge_card, host_key_card, secret_card,
 };
 pub use dialog::{DialogSection, Fit, dialog_layer, large_dialog, opening};
-pub use dot::{Presence, presence, presence_badge, status_dot};
+pub use dot::{Activity, Presence, activity, presence, presence_badge, status_dot};
 pub use empty_state::empty_state;
 pub use file_list::{FileColumns, FileKind, FileRow, file_header};
 pub use ghost::{drag_ghost, with_ghost};
@@ -116,11 +118,13 @@ pub use nav::{NavItem, nav_icon, nav_item, nav_section};
 pub use page::{page, scroll, scroll_padded};
 pub use pane_header::pane_header;
 pub use pressable::Pressable;
+pub use progress_line::{Progress, progress_line};
 pub use question::QuestionField;
 pub use quick_connect::quick_connect;
 pub use route::{Hop, Stop, route};
 pub use segmented::{PaneChoice, icon_toggle, pane_switcher, segmented};
 pub use select::select;
+pub use session_bar::{session_bar, session_divider, session_question};
 pub use settings::{
     compact_setting_row, form_setting, setting_row, setting_row_text, settings_group, stepper,
     switch,

@@ -2,6 +2,9 @@
 //! dot), working (an amber pulse), live (green with a halo), waiting for
 //! you (solid amber with a halo) or failed (red).
 //!
+//! A session's activity has marks of its own, in the same box: see
+//! [`Activity`].
+//!
 //! The pulse is drawn by the widget itself and asks for frames only while
 //! a pulsing dot is on screen, so an idle window draws nothing.
 use crate::{Theme, Tone, tokens};
@@ -44,6 +47,62 @@ impl Presence {
     }
 }
 
+/// What a session in a tab out of sight did, most pressing first. Each
+/// has its own words, so the state is never a colour alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    /// A running command looks like it is asking something.
+    Waiting,
+    /// A command ended with this non-zero code.
+    Failed(i32),
+    /// The bell rang.
+    Rang,
+    /// A command ended with 0.
+    Done,
+    /// Output arrived.
+    NewOutput,
+    /// A command is running.
+    Running,
+}
+
+impl Activity {
+    /// Its place among activities: the lowest is the one shown.
+    pub fn rank(self) -> u8 {
+        match self {
+            Activity::Waiting => 0,
+            Activity::Failed(_) => 1,
+            Activity::Rang => 2,
+            Activity::Done => 3,
+            Activity::NewOutput => 4,
+            Activity::Running => 5,
+        }
+    }
+
+    /// The most pressing of `all`.
+    pub fn first(all: impl IntoIterator<Item = Activity>) -> Option<Activity> {
+        all.into_iter().min_by_key(|a| a.rank())
+    }
+
+    /// What it says, for tooltips and screen readers.
+    pub fn words(self) -> String {
+        match self {
+            Activity::Waiting => "Waiting for you".into(),
+            Activity::Failed(code) => format!("Failed (exit {code})"),
+            Activity::Rang => "Rang the bell".into(),
+            Activity::Done => "Done".into(),
+            Activity::NewOutput => "New output".into(),
+            Activity::Running => "Running".into(),
+        }
+    }
+}
+
+/// The mark for a session's `activity`, in a status dot's box.
+pub fn activity<'a, M: 'a>(activity: Activity) -> iced::Element<'a, M, Theme, Renderer> {
+    Element::new(Dot {
+        kind: Kind::Activity(activity),
+    })
+}
+
 /// A status dot for `presence`. Keeps the same size in every state, so
 /// rows do not shift as a host connects.
 pub fn presence<'a, M: 'a>(presence: Presence) -> iced::Element<'a, M, Theme, Renderer> {
@@ -71,6 +130,7 @@ enum Kind {
     Presence(Presence),
     Badge(Presence),
     Plain(Tone),
+    Activity(Activity),
 }
 
 struct Dot {
@@ -176,6 +236,42 @@ impl<M> Widget<M, Theme, Renderer> for Dot {
                 }
                 circle(renderer, center, dot, solid);
             }
+            Kind::Activity(a) => {
+                let c = &theme.colors;
+                match a {
+                    Activity::Running => {
+                        // A ring, not a dot: going on, nothing to see yet.
+                        renderer.fill_quad(
+                            Quad {
+                                bounds: Rectangle {
+                                    x: center.x - dot,
+                                    y: center.y - dot,
+                                    width: dot * 2.0,
+                                    height: dot * 2.0,
+                                },
+                                border: border::rounded(dot)
+                                    .width(tokens::size::ACTIVITY_RING)
+                                    .color(c.text_muted),
+                                ..Quad::default()
+                            },
+                            iced::Color::TRANSPARENT,
+                        );
+                    }
+                    Activity::NewOutput => circle(renderer, center, dot, c.text_muted),
+                    Activity::Waiting => {
+                        let solid = theme.tone(Tone::Warning).solid;
+                        circle(renderer, center, dot + ring, solid.scale_alpha(0.22));
+                        circle(renderer, center, dot, solid);
+                    }
+                    Activity::Failed(_) => {
+                        circle(renderer, center, dot, theme.tone(Tone::Danger).solid)
+                    }
+                    Activity::Rang => circle(renderer, center, dot, theme.tone(Tone::Accent).solid),
+                    Activity::Done => {
+                        circle(renderer, center, dot, theme.tone(Tone::Success).solid)
+                    }
+                }
+            }
             Kind::Presence(Presence::Idle) => {}
             Kind::Presence(p @ Presence::Working) => {
                 let solid = theme.tone(p.tone()).solid;
@@ -200,6 +296,24 @@ impl<M> Widget<M, Theme, Renderer> for Dot {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_most_pressing_activity_is_shown() {
+        use Activity::*;
+        assert_eq!(Activity::first([Running, Done, NewOutput]), Some(Done));
+        assert_eq!(Activity::first([Rang, Failed(2), Running]), Some(Failed(2)));
+        assert_eq!(Activity::first([Failed(1), Waiting]), Some(Waiting));
+        assert_eq!(Activity::first([]), None);
+        let order = [Waiting, Failed(1), Rang, Done, NewOutput, Running];
+        assert!(order.windows(2).all(|w| w[0].rank() < w[1].rank()));
+    }
+
+    #[test]
+    fn each_activity_has_its_own_words() {
+        assert_eq!(Activity::Failed(2).words(), "Failed (exit 2)");
+        assert_eq!(Activity::Waiting.words(), "Waiting for you");
+        assert_eq!(Activity::Rang.words(), "Rang the bell");
+    }
 
     #[test]
     fn idle_is_quiet_and_working_pulses_amber() {

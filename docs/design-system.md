@@ -410,6 +410,22 @@ whatever the app's look is.
   appear on a server.
 - **Words stay plain:** no "magic", and no greeting.
 
+## Staying connected
+
+Parts for a session whose connection comes and goes, and for what a
+session did out of sight (plan: design/stay-connected-v0.3.md; gallery
+page "Staying connected").
+
+| Part | What it is |
+| --- | --- |
+| `activity` (`Activity`) | A mark in a status dot's box: waiting for you (warning, with a halo, as "needs you"), failed (danger), rang (accent), done (success), new output (muted dot), running (a muted 1.5 px ring, the icons' line weight). Each has its words (`Activity::words`), shown as the tab's tooltip. |
+| `ChromeTab::activity` | A tab at rest shows the most pressing mark in its close button's place; the button covers it under the pointer. The tab in front shows none: its pane is in view. |
+| `ChromeTab::progress` | A program's percent joins the tab's tail ("build-01 64 %"). Not a line at the foot: that reads as the line of the tab in front. |
+| `progress_line` (`Progress`) | 2 px along the top of the pane in front: the accent filled to the amount, the danger tone when failed, the warning tone when paused, and a 30 % segment sweeping across (1.6 s) when busy with no amount. It rests mid-line under reduced motion, and asks for frames only while busy and on screen. |
+| `session_bar` | The line under a terminal that isn't live: a status dot, the words, an optional field, then its actions, all at the 32 control height. It shows only while no shell is attached, so it never resizes a program. |
+| `session_divider` | Between output from before a reconnect and after it: small muted words at the left, then a hairline. |
+| `session_question` | A program's question over the foot of a live terminal (copy to the clipboard): a raised card at the bottom right that hugs its answers, up to 480. It floats, so the program keeps its size. |
+
 ## Motion
 
 `tokens::motion`: 120 ms for hover and press, 180 ms for panels and

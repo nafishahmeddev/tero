@@ -1,3 +1,4 @@
+mod activity;
 pub mod ai;
 pub mod ai_thread;
 mod brand_study;
@@ -27,6 +28,7 @@ pub enum Page {
     BrandColors,
     Overview,
     Session,
+    Activity,
     Colors,
     Typography,
     Spacing,
@@ -53,7 +55,13 @@ impl Page {
     pub const SECTIONS: &'static [(&'static str, &'static [Page])] = &[
         (
             "PATTERNS",
-            &[Page::Overview, Page::Session, Page::Onboarding, Page::Ai],
+            &[
+                Page::Overview,
+                Page::Session,
+                Page::Activity,
+                Page::Onboarding,
+                Page::Ai,
+            ],
         ),
         (
             "FOUNDATIONS",
@@ -91,6 +99,7 @@ impl Page {
         Page::BrandColors,
         Page::Overview,
         Page::Session,
+        Page::Activity,
         Page::Colors,
         Page::Typography,
         Page::Spacing,
@@ -119,6 +128,7 @@ impl Page {
             Page::BrandColors => "Brand colour study",
             Page::Overview => "Hosts screen",
             Page::Session => "Terminal session",
+            Page::Activity => "Staying connected",
             Page::Colors => "Colour",
             Page::Typography => "Typography",
             Page::Spacing => "Spacing & shape",
@@ -148,6 +158,7 @@ impl Page {
             Page::BrandColors => "brand-colors",
             Page::Overview => "hosts",
             Page::Session => "session",
+            Page::Activity => "activity",
             Page::Colors => "colors",
             Page::Typography => "typography",
             Page::Spacing => "spacing",
@@ -177,6 +188,7 @@ impl Page {
             Page::BrandColors => Icon::Palette,
             Page::Overview => Icon::Grid,
             Page::Session => Icon::Terminal,
+            Page::Activity => Icon::Connect,
             Page::Colors => Icon::Palette,
             Page::Typography => Icon::Book,
             Page::Spacing => Icon::Square,
@@ -211,6 +223,9 @@ impl Page {
             Page::Overview => "The main hosts screen composed only from design-system components.",
             Page::Session => {
                 "A live session: tab strip, terminal surface and the tunnel side panel."
+            }
+            Page::Activity => {
+                "What a tab out of sight says its session did, a program's progress, the line under a terminal while its connection is away, and a question a program raises."
             }
             Page::Colors => {
                 "Semantic roles, not raw hex. Every widget asks the theme for a role, so Night and Day re-skin everything."
@@ -273,6 +288,7 @@ pub fn view<'a>(g: &'a Gallery, theme: &Theme) -> Element<'a, Message> {
         Page::Overview => return patterns::hosts(g),
         Page::BrandColors => return brand_study::page(),
         Page::Session => return patterns::session(theme),
+        Page::Activity => activity::page(theme),
         Page::Brand => foundations::brand(),
         Page::Colors => foundations::colors(theme),
         Page::Typography => foundations::typography_page(),

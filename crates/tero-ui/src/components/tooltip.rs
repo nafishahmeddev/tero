@@ -5,7 +5,7 @@ use iced::widget::{container, text, tooltip};
 /// Wrap `content` with a small tooltip.
 pub fn tip<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
-    label: &'a str,
+    label: impl iced::widget::text::IntoFragment<'a>,
     position: tooltip::Position,
 ) -> Element<'a, M> {
     tooltip(

@@ -33,7 +33,7 @@ when a session needs you. Plan:
 | --- | --- |
 | Plan | ✓ |
 | Architecture | ✓ (two checks wait for the Mac: a real sleep, and the notification prompt) |
-| Design | ✱ |
+| Design | ✱ (parts and gallery done; app screens next) |
 | Logic | ○ |
 | Audit | ○ |
 

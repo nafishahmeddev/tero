@@ -129,8 +129,8 @@ while waiting for you, and **Failed** when stopped.
 
 | Where | Name | Values | Default |
 | --- | --- | --- | --- |
-| Host editor › Connection | Reconnect by itself | On / Off / As in Settings | As in Settings |
-| Settings › Terminal | Reconnect dropped connections by themselves | On / Off | On |
+| Host editor › Connection | Reconnect by itself | A switch that follows Settings until changed ("As in Settings until you change it.") | As in Settings |
+| Settings › General › Sessions | Reconnect dropped connections by themselves ("Tries for 15 minutes, then stops. A host can say otherwise.") | On / Off | On |
 
 ### Connection log
 
@@ -211,7 +211,7 @@ Open System Settings.
 | | A command is waiting for me | On / Off | On |
 | | A program rings the bell | On / Off | On |
 | | A program sends a notification | On / Off | On |
-| Host editor › Terminal | Notifications | On / Off / As in Settings | As in Settings |
+| Host editor › Terminal | Notifications | A switch that follows Settings until changed | As in Settings |
 
 Platforms: macOS uses the user-notification framework through Tero's
 Swift bridge. Linux uses the desktop notification service over D-Bus.
@@ -232,9 +232,10 @@ reader (the terminal engine drops it), alongside OSC 133.
 | 3 | Busy, no amount | A moving bar |
 | 4;n | Paused | The bar in the warning tone, n % |
 
-Values above 100 count as 100. The bar is a thin line along the bottom
-of the tab and the pane header, and the pane facts show "Progress
-45 %". It clears on state 0, when the command ends, and when the
+Values above 100 count as 100. A tab shows the number after its title
+("build-01 64 %"); a line along a tab's foot would read as the line of
+the tab in front. The pane in front shows a thin line along its top,
+and the pane facts show "Progress 45 %". It clears on state 0, when the command ends, and when the
 connection is lost.
 
 OSC 9 with plain text is a notification (section 3). OSC 9 followed by
@@ -298,8 +299,9 @@ clipboard.
 - While a bar is open, a newer request replaces the older one.
 - The bar closes when the session ends.
 
-The setting is in Host editor › Terminal, named "Programs may copy to
-the clipboard": Ask / Allow / Never.
+The setting is in Host editor › Terminal, named "Copy from programs",
+with "Programs here may put text on your clipboard. They can never read
+it." under it: Ask / Allow / Never.
 
 ## 8. Highlighted words
 

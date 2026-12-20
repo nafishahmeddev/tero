@@ -59,7 +59,7 @@ where
             .height(tokens::control::SM)
             .class(Class::Nav { active: is })
             .on_press(on_select(*value)),
-            label,
+            *label,
             iced::widget::tooltip::Position::Bottom,
         )
     }))

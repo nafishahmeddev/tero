@@ -19,6 +19,14 @@ use iced::{Length, alignment};
 /// and under the pointer. No status animation: a failed session's glyph
 /// turns the danger colour.
 ///
+/// A tab out of sight says what its session did since it was last seen
+/// ([`ChromeTab::activity`]): a mark in the close button's place, which
+/// the button covers under the pointer; the tab in front shows none,
+/// since its pane is in view. A program's progress
+/// ([`ChromeTab::progress`]) is its number after the title ("64 %"): a
+/// line along the foot would read as the Sapphire line of the tab in
+/// front.
+///
 /// [`CHROME_TAB_MIN`]: tokens::layout::CHROME_TAB_MIN
 /// [`CHROME_TAB_MAX`]: tokens::layout::CHROME_TAB_MAX
 #[derive(Clone)]
@@ -39,6 +47,8 @@ pub struct ChromeTab<'a, M> {
     pub on_menu: Option<std::rc::Rc<dyn Fn(iced::Point) -> M + 'a>>,
     /// That list is showing.
     pub menu_open: bool,
+    /// What its session did out of sight.
+    pub activity: Option<super::Activity>,
 }
 
 impl<'a, M> ChromeTab<'a, M> {
@@ -54,6 +64,7 @@ impl<'a, M> ChromeTab<'a, M> {
             on_close: None,
             on_menu: None,
             menu_open: false,
+            activity: None,
         }
     }
 
@@ -93,6 +104,26 @@ impl<'a, M> ChromeTab<'a, M> {
 
     pub fn on_close(mut self, m: M) -> Self {
         self.on_close = Some(m);
+        self
+    }
+
+    /// What its session did out of sight; shown while the tab rests.
+    pub fn activity(mut self, a: Option<super::Activity>) -> Self {
+        self.activity = a;
+        self
+    }
+
+    /// A program's progress: its number joins the tail ("64 %"). Busy
+    /// and failed have no number; the activity mark tells them.
+    pub fn progress(mut self, p: Option<super::Progress>) -> Self {
+        if let Some(n) = p.and_then(super::Progress::number) {
+            let number = format!("{n} %");
+            self.tail = if self.tail.is_empty() {
+                number
+            } else {
+                format!("{} {number}", self.tail)
+            };
+        }
         self
     }
 
@@ -164,8 +195,11 @@ impl<'a, M: Clone + 'a> ChromeTab<'a, M> {
                 .on_press_at(move |at| f(at)),
             );
         }
-        if closes && self.active {
-            // The close button's room in front, so the title never runs
+        let resting = self.session && !self.active;
+        let mark = self.activity.filter(|_| resting);
+        if (closes && self.active) || mark.is_some() {
+            // The close button's room in front (or the activity mark's,
+            // which takes the same place), so the title never runs
             // under it. Behind, the title has the room until the pointer
             // comes, and the close button then veils its end.
             body = body.push(space().width(tokens::size::CHROME_CLOSE));
@@ -218,6 +252,23 @@ impl<'a, M: Clone + 'a> ChromeTab<'a, M> {
             };
             row![space::horizontal(), end].height(Length::Fill)
         });
+        // At rest: the activity mark where the close button comes. It
+        // takes no click.
+        let tab: Element<'a, M> = if let Some(a) = mark {
+            let end = container(container(super::activity(a)).center(tokens::size::CHROME_CLOSE))
+                .padding(iced::Padding::ZERO.right(tokens::inset::CHROME_TAB_RIGHT))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(alignment::Horizontal::Right)
+                .center_y(Length::Fill);
+            let layered: Element<'a, M> = container(iced::widget::stack![tab, end])
+                .width(width.map_or(Length::Shrink, Length::Fixed))
+                .height(height)
+                .into();
+            tip(layered, a.words(), Position::Bottom)
+        } else {
+            tab
+        };
         let fit = |e: Element<'a, M>| -> Element<'a, M> {
             container(e)
                 .width(width.map_or(Length::Shrink, Length::Fixed))

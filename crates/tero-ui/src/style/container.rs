@@ -109,6 +109,8 @@ pub enum Class {
     Fill(Color),
     /// A rounded bar of colour, no frame (scheme thumbnails).
     Bar(Color),
+    /// A one-pixel rule in the faint border colour.
+    Hairline,
     /// A scheme thumbnail: its background, a hairline frame.
     Thumb(Color),
     /// Neutral outlined block with a given corner radius (shape previews).
@@ -356,6 +358,10 @@ impl Catalog for Theme {
             Class::ChromeHome => Style {
                 background: bg(self.chrome.tab),
                 border: border::rounded(radius::MD + tokens::inset::CHROME_HOME),
+                ..Style::default()
+            },
+            Class::Hairline => Style {
+                background: bg(c.border_subtle),
                 ..Style::default()
             },
             Class::ChromeMarker => Style {

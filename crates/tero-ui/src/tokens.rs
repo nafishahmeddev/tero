@@ -404,6 +404,12 @@ pub mod layout {
     /// The transfer queue never takes more than this from the file panes.
     pub const TRANSFERS_MAX_HEIGHT: f32 = 220.0;
     pub const TOAST_WIDTH: f32 = 340.0;
+    /// The password field in the line under a terminal that waits for
+    /// one to reconnect.
+    pub const SESSION_BAR_FIELD: f32 = 240.0;
+    /// The widest a question a program raised gets over its terminal:
+    /// its words and three answers on one line.
+    pub const SESSION_QUESTION_MAX: f32 = 480.0;
     /// Scrolling list inside a picker dialog.
     pub const PICKER_HEIGHT: f32 = 320.0;
     /// A column of setting rows at its widest.
@@ -480,6 +486,10 @@ pub mod size {
     pub const CHROME_MARKER: f32 = 2.0;
     /// The close button inside a chrome tab.
     pub const CHROME_CLOSE: f32 = 20.0;
+    /// The ring a running command shows in its status dot's place.
+    pub const ACTIVITY_RING: f32 = 1.5;
+    /// The progress line along the top of the pane in front.
+    pub const PROGRESS_LINE: f32 = 2.0;
     /// The halo around a live or working status dot, each side.
     pub const STATUS_RING: f32 = 3.0;
     /// The card-coloured ring that cuts a badge dot out of its tile.
@@ -671,6 +681,8 @@ pub mod motion {
     pub const DIALOG_SCALE_FROM: f32 = 0.97;
     /// One beat of a "working" pulse (connecting).
     pub const PULSE: Duration = Duration::from_millis(1400);
+    /// One sweep of a progress line that has no amount.
+    pub const SWEEP: Duration = Duration::from_millis(1600);
     /// One run of the connecting pulse along a route's line.
     pub const TRAVEL: Duration = Duration::from_millis(1200);
 
