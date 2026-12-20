@@ -52,6 +52,9 @@ What it brings:
 7. Programs on the server can copy to the clipboard, with your
    permission.
 8. Words you choose are highlighted in the output.
+9. Check for updates: Tero asks GitHub once a day (or when you press
+   the button) and says when a newer version is out, with a link to
+   what's new. It never installs anything by itself.
 
 ## 0.4 "Sessions that survive" ○
 
@@ -94,7 +97,8 @@ pane's raw output, marks included.
 | Item | Waits on |
 | --- | --- |
 | SFTP: several files at once, resume, edit a remote file locally | Demand is lower |
-| Update check and package-manager installs | Nothing |
+| Package-manager installs | Nothing |
+| Installing updates by itself | Signed releases (Nafish) |
 | Signed and notarised Mac releases | A paid Apple Developer account (Nafish) |
 | Local terminal on Windows | Nothing |
 | Sync through a synced folder, with two computers changing it at once | Nothing |

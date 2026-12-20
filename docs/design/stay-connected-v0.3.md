@@ -16,9 +16,11 @@ Scope, in order of work:
 6. Links and paths.
 7. Copy from programs (OSC 52).
 8. Highlighted words.
+9. Check for updates.
 
 Out of scope: keeping the session on the server (0.4, through tmux
-control mode), resuming SFTP transfers, and images.
+control mode), resuming SFTP transfers, images, and installing updates by itself (that
+needs signed releases).
 
 ## Principles (each is a rule, and each is tested)
 
@@ -30,6 +32,7 @@ control mode), resuming SFTP transfers, and images.
 | P4 | A host key that changed stops reconnecting and asks, as on a first connection. | Retry rule tests. |
 | P5 | A program on the server can't read your clipboard, and can write to it only with your permission. | OSC 52 rule tests; clipboard reads are always refused. |
 | P6 | A link opens only on a deliberate ⌘-click or Ctrl-click, and you see where it goes before it opens. | Input tests. |
+| P8 | An update check sends nothing about you or your hosts, opens only Tero's own release page, and never installs anything. | Update rule tests; the URL is built by Tero, never taken from the answer. |
 | P7 | Notifications are for what's out of sight: never for the tab you're looking at while Tero is in front. | Notification rule tests. |
 
 ## 1. Reconnect by itself
@@ -319,6 +322,71 @@ colours, so it fits every scheme in Night and Day.
 
 Where: the look editor (Settings › Appearance, and the host's own
 look), as a new section, Highlight words.
+
+## 9. Check for updates
+
+### When Tero checks
+
+| When | What happens |
+| --- | --- |
+| 10 s after start, if the last check was 24 h or more ago | A check, quietly |
+| Every 24 h while Tero stays open | A check, quietly |
+| You press Check for updates | A check now, whenever the last one was |
+| Check for updates automatically is off | Only when you press the button |
+
+A check is one request for the newest release of Tero on GitHub
+(`api.github.com/repos/nafishahmeddev/tero/releases/latest`), which
+leaves out drafts and pre-releases. It sends `User-Agent: Tero/<version>`
+and the answer's last ETag, so an unchanged answer costs nothing against
+GitHub's limit. It times out after 10 s. No cookie, no ID, nothing about
+the computer or its hosts.
+
+### What counts as newer
+
+- The release's tag, without a leading `v`, must read as a version
+  (`0.3.1`). Anything else is ignored.
+- It is newer when it is greater than the running version, compared as
+  versions (0.10.0 is newer than 0.9.9).
+- "See what's new" opens
+  `https://github.com/nafishahmeddev/tero/releases/tag/v<version>`,
+  built by Tero from the checked version. A link in the answer is never
+  opened.
+
+### What you see
+
+| State | Settings › About | Elsewhere |
+| --- | --- | --- |
+| Never checked | "Tero 0.3.0" · Check for updates | Nothing |
+| Checking | "Checking for updates…" (the button busy) | Nothing |
+| Up to date | "Tero 0.3.0 is up to date · checked 21:40" | Nothing |
+| A newer one | "Tero 0.3.1 is available" · See what's new | Once per version, a toast: "Tero 0.3.1 is available" with See what's new and ×. Until you update, a small accent dot on the Settings gear. |
+| Couldn't check | "Couldn't check for updates: no network" (or "GitHub didn't answer", or "GitHub asked to wait") · Try again | Nothing. A quiet check that fails says nothing anywhere. |
+
+After the toast is closed, it doesn't come back for that version. A
+newer version brings it back.
+
+### Settings
+
+| Where | Name | Values | Default |
+| --- | --- | --- | --- |
+| Settings › About | Check for updates automatically ("Asks GitHub once a day. Nothing about you or your hosts is sent.") | On / Off | On |
+
+Kept in settings: the switch, the time of the last check, the last ETag
+and the version it named, and the version whose toast was closed.
+
+### Where the code goes
+
+| Crate | Module | What it holds |
+| --- | --- | --- |
+| tero-core | `updates.rs` (new) | The rules, pure: when to check, reading the answer, comparing versions, the release page's address. The one GET, through hyper and hyper-rustls, which the workspace already builds for AI. `semver` (already in Cargo.lock) compares versions. |
+| tero-app | `app/updates.rs` (new) | The timer, the check task, the toast, the dot on the gear. |
+| tero-app | `screen/settings.rs` | The About section's rows. |
+
+Tests: each "when to check" rule with given clocks, tags that do and
+don't read as versions, version order (including 0.10 against 0.9),
+pre-releases left out, the release page built from the version, an
+unchanged answer (304), each failure's words, and the toast shown once
+per version.
 
 ## Architecture (phase 2)
 
