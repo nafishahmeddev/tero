@@ -141,12 +141,36 @@ unless it says so.
       first run and Settings, and handle two computers changing it at
       once.
 
+## Looking forward (2026 to 2028)
+
+What is changing around SSH, and what each change asks of Tero. Checked
+against Tero's code and its libraries' sources on 2026-12-21.
+
+| Change | Evidence | What Tero should do | Size |
+| --- | --- | --- | --- |
+| Post-quantum signatures are arriving | OpenSSH 10.6 (October 2026) enables the hybrid `ssh-mldsa44-ed25519` signature, after 10.4 shipped it as experimental. Tero already negotiates a post-quantum key exchange. | Accept post-quantum host keys and make post-quantum user keys. russh 0.66 has this behind its `key-mldsa` feature, using the same name OpenSSH 10.6 uses. It adds the `ml-dsa` crate, which needs your yes. Interop with a real 10.6 server is not yet tested. | S |
+| SSH compression is now a known risk | The "Crossing the Streams" paper (2026) recovers plaintext across channels that share one zlib context. OpenSSH 10.6 removed the dictionary part of deflate. | Drop the `flate2` feature. Tero always prefers no compression, so nothing is lost: it removes dead code and a risk. | S |
+| Static keys give way to short-lived certificates | Identity-provider sign-in that issues a certificate valid for minutes or hours is the documented pattern from several access vendors and an open-source CA. | Tero reads certificates already. Add a per-host "Before connecting, run" command that refreshes the certificate, and show its expiry on the host. | M |
+| Access runs through helper commands | Zero-trust access tunnels, cloud session managers and mesh-VPN userspace mode all connect through `ProxyCommand`. | Support `ProxyCommand` (item 6). Without it, Tero can't reach hosts behind these services at all. | M |
+| Hosts come from a network or cloud, not a typed list | Mesh VPNs and cloud accounts already know every machine. | Add "Add hosts from" a mesh-VPN machine list (its local status command) and from a cloud account through its own CLI. Hosts stay in the safe, and Tero offers new ones without adding them by itself. | M |
+| Programs tell the terminal how they are doing | `OSC 9` and `OSC 777` notifications and `OSC 9;4` progress are used by build tools, systemd and coding agents. Tero's parser drops them. | Show progress on the tab and raise the system notification (part of item 2). Tero's own OSC 133 reader is where these are parsed. | S |
+| Modern keyboard protocol | Editors and coding agents ask for the progressive keyboard protocol (CSI u) to tell Shift+Enter from Enter. The terminal engine tracks the mode, but Tero's key encoder always sends `\r`. | Encode keys by the protocol when a program turns it on, with tests per flag. | M |
+| Agents run on servers for hours | Remote-agent write-ups name dropped connections, missing notifications and stalled approval prompts as the main problems. | Items 1 and 2, plus "waiting for input" when a program prompts and stays silent. | in 1 and 2 |
+| Screen readers | The UI toolkit has no accessibility tree in 0.14, so VoiceOver can't read Tero. | Follow the toolkit's accessibility work. A real gap, and outside Tero's code today. | blocked |
+
+Not taken up:
+
+| Idea | Why not |
+| --- | --- |
+| Share a live session by link | Every tool that does this needs a relay server, which goes against "no cloud of ours". Two people on one server can share a tmux session through item 3. |
+| Images in the terminal | The terminal engine has no image support. |
+
 ## Proposed releases
 
 | Release | Contents | Why together |
 | --- | --- | --- |
-| 0.3 "Stay connected" | Items 1, 2 and 5 | Each is small alone; together they let you leave work running and come back to it. Tero already has the parts they build on: OSC 133 marks, the bell event, link data in cells. |
-| 0.4 "Keys and config" | Items 4, 6 and 7 | All touch how a connection is set up and signed in. |
+| 0.3 "Stay connected" | Items 1, 2 and 5, notifications and progress from programs, the keyboard protocol | Each is small alone; together they let you leave work running and come back to it. Tero already has the parts they build on: OSC 133 marks, the bell event, link data in cells. |
+| 0.4 "Keys and config" | Items 4, 6 and 7, post-quantum keys, no compression, certificate refresh, adding hosts from a network or cloud | All touch how a connection is set up and signed in. |
 | 0.5 "Server-side workspace" | Item 3 | Needs 0.3's reattach. tmux 3.2 or later (2021) for flow control; Ubuntu Server ships tmux. |
 | Later | Items 8 to 11 | Smaller demand, or wait on your decisions. |
 
