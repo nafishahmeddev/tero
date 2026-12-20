@@ -1,0 +1,359 @@
+# Stay connected (0.3): plan
+
+Phase 1 of the project's seven phases. This plan settles every entry,
+field, rule, state, number and word, so nothing is left to decide while
+building. The evidence behind it is in
+[../research/next-features.md](../research/next-features.md); the
+release order is in [../roadmap.md](../roadmap.md).
+
+Scope, in order of work:
+
+1. Reconnect by itself.
+2. Tab activity.
+3. System notifications.
+4. Progress from programs.
+5. The keyboard protocol.
+6. Links and paths.
+7. Copy from programs (OSC 52).
+8. Highlighted words.
+
+Out of scope: keeping the session on the server (0.4, through tmux
+control mode), resuming SFTP transfers, and images.
+
+## Principles (each is a rule, and each is tested)
+
+| # | Rule | Enforced by |
+| --- | --- | --- |
+| P1 | A session is never lost silently. Every way a connection ends has its own state and words. | `Ending` covers every case. A test feeds each one and checks the state. |
+| P2 | Tero never types for you. Reconnecting starts a new shell and sends nothing to it. | The reconnect path has no call that sends input (test). |
+| P3 | Tero never asks for a secret behind your back. A host whose password isn't saved waits for you instead of retrying. | Retry rule tests. |
+| P4 | A host key that changed stops reconnecting and asks, as on a first connection. | Retry rule tests. |
+| P5 | A program on the server can't read your clipboard, and can write to it only with your permission. | OSC 52 rule tests; clipboard reads are always refused. |
+| P6 | A link opens only on a deliberate ⌘-click or Ctrl-click, and you see where it goes before it opens. | Input tests. |
+| P7 | Notifications are for what's out of sight: never for the tab you're looking at while Tero is in front. | Notification rule tests. |
+
+## 1. Reconnect by itself
+
+### How a connection ends
+
+A session's shell task ends in exactly one of these ways. Today the
+first three all look alike (`Exit(None)`); 0.3 tells them apart.
+
+| `Ending` | How it is known | What Tero does |
+| --- | --- | --- |
+| `Exited(code)` | The server sent an exit status. | Closed. No reconnect. |
+| `Signal(name)` | The server sent an exit signal. | Closed. No reconnect. |
+| `ChannelClosed` | The channel closed with no status, while the connection is still up. | Closed. No reconnect. |
+| `Lost(reason)` | The connection ended: keepalive got no answer, a network error, or the server disconnected. Read from russh's `Handler::disconnected`. | Reconnect. |
+| `ClosedByYou` | You closed the tab or chose Disconnect. | Nothing. |
+
+### When Tero tries again
+
+All of these must hold, or the session stays closed with a Reconnect
+button as today:
+
+- The ending is `Lost`.
+- The host's **Reconnect by itself** is on (default on).
+- The session had signed in at least once. A first connection that
+  fails is shown as a failure, as today.
+- Tries have run for less than 15 minutes.
+- The last try didn't end in one of the stops below.
+
+A try ends the retrying when it:
+
+| Result | State | Words |
+| --- | --- | --- |
+| Needs a password or passphrase that isn't saved | Waiting for you | "Enter the password to reconnect." |
+| Hits a changed host key | Waiting for you | The host-key question, as today |
+| Sign-in refused (wrong password or key) | Stopped | "The server refused the sign-in." |
+| You chose Stop | Stopped | "Reconnecting stopped." |
+| 15 minutes passed | Stopped | "Couldn't reconnect for 15 minutes." |
+
+### When the next try starts
+
+| Situation | Wait |
+| --- | --- |
+| First try after the drop | 1 s |
+| After a failed try | Doubles each time: 1, 2, 4, 8, 16, then 30 s, never more |
+| The failure came from this computer (no network, no route, name not found) | 2 s, without growing, while that lasts |
+| The computer just woke from sleep | Now |
+| You chose Reconnect now | Now |
+
+Each wait is moved at random by up to ±20%, so many tabs don't all try
+at the same moment. A try itself times out after 15 s.
+
+**Waking from sleep:** a tick every 2 s compares the wall clock with
+the last tick. A gap over 10 s means the computer slept. On waking,
+every live session is checked with a keepalive that needs an answer
+within 5 s. If no answer comes, that session counts as `Lost` straight
+away, without the 90 s keepalive limit. No platform API is needed. The
+architecture phase proves this on macOS, and checks that the tick runs
+late rather than not at all on Linux and Windows.
+
+### What you see
+
+The scrollback stays. While Tero is reconnecting, the terminal stays on
+screen, takes no typing, and shows a bar under it:
+
+| State | Bar text | Actions |
+| --- | --- | --- |
+| Waiting before the next try | "Connection lost. Reconnecting in 8 s" (the count goes down each second) | Reconnect now · Stop |
+| Trying | "Reconnecting…" | Stop |
+| Waiting for no network | "No network. Reconnecting when it's back" | Stop |
+| Waiting for you (password) | "Enter the password to reconnect." with the password field inline and **Remember** | Reconnect · Stop |
+| Stopped | "Couldn't reconnect for 15 minutes." or another stop reason from the table above | Reconnect |
+| Closed (no reconnect) | "Session ended (exit code 0)", "Session ended (signal TERM)" or "Session ended", as today | Reconnect |
+
+When it is back, a quiet divider sits between the old output and the
+new: "Reconnected · 21:40" (the local clock, as in the connection log),
+or "Reconnected · after 3 min 10 s" when the gap is a minute or more.
+It is a block between lines, like AI's, not text written into the
+terminal.
+
+The tab's dot is **Working** while it waits or tries, **Needs you**
+while waiting for you, and **Failed** when stopped.
+
+### What reconnects with it
+
+- The host's tunnels restart, as on a first connection.
+- An SFTP browser on the host reconnects the same way and reloads both
+  folders. A transfer that was running fails with "Connection lost"
+  (resuming comes later).
+- The shell's command marks start again with the new shell. The old
+  blocks stay as they were.
+- AI conversations stay. A suggested command made for the old shell
+  stays offered.
+
+### Settings
+
+| Where | Name | Values | Default |
+| --- | --- | --- | --- |
+| Host editor › Connection | Reconnect by itself | On / Off / As in Settings | As in Settings |
+| Settings › Terminal | Reconnect dropped connections by themselves | On / Off | On |
+
+### Connection log
+
+The entry gets two new events: "Dropped · 21:38 · no answer to
+keepalive" and "Reconnected · 21:40". A drop that never came back ends
+the entry: "Dropped after 2 h 4 min".
+
+Reasons, in the log and in the session facts:
+
+| Cause | Words |
+| --- | --- |
+| Keepalive got no answer | "no answer to keepalive" |
+| Network error | "network error" |
+| Server disconnected, with its message | "the server disconnected: <message>" |
+| Woke from sleep, no answer | "no answer after sleep" |
+
+## 2. Tab activity
+
+Each tab, and each pane header in a split, shows what its session is
+doing. The connection dot stays as it is and the activity mark sits
+beside it. Only the most important mark shows.
+
+| Activity | When it starts | When it clears | Order |
+| --- | --- | --- | --- |
+| Waiting for you | A running command looks like it is asking something (rule below) | You look at the tab, or output moves on | 1 |
+| Failed | A command ended with a non-zero code while the tab was out of sight | You look at the tab | 2 |
+| Rang | The bell rang while the tab was out of sight | You look at the tab | 3 |
+| Done | A command ended with 0 while the tab was out of sight | You look at the tab | 4 |
+| New output | Output arrived while the tab was out of sight | You look at the tab | 5 |
+| Running | A command is running (OSC 133 C, no D yet) | It ends | 6 |
+
+"Out of sight" means the tab isn't the one in front, or Tero isn't the
+app in front. "You look at the tab" means it is in front while Tero is
+in front.
+
+A session without command marks (a plain shell, or a server that
+doesn't run Tero's start script) can only show Rang and New output.
+
+**Waiting for you:** a command is running, nothing has arrived for
+3 s, the cursor sits on a line that isn't empty, and that line ends in
+`?`, `:`, `]`, `)` or `>`, optionally followed by one space, or
+contains "password", "passphrase" or "(y/n)" in any case. A full-screen
+program (alternate screen) never counts. Each part of this rule has a
+test with recorded output.
+
+Words, for tooltips and screen readers: "Waiting for you", "Failed
+(exit 2)", "Rang the bell", "Done", "New output", "Running".
+
+## 3. System notifications
+
+A notification is raised when Tero or the tab is out of sight (P7) and
+one of these happens:
+
+| What happened | Title | Body |
+| --- | --- | --- |
+| A command that ran 10 s or more ended with 0 | Tab name | "`make build` finished in 3 min 12 s" |
+| … ended otherwise | Tab name | "`make build` failed (exit 2) after 40 s" |
+| A command is waiting for you | Tab name | "`apt upgrade` is waiting for you" |
+| The bell rang | Tab name | "Rang the bell" |
+| A program sent one (OSC 9 or OSC 777) | The program's title, or the tab name | The program's text, cut to 200 characters |
+
+The command shown is its first line, cut to 60 characters. Durations
+use the app's existing span format.
+
+At most one notification per tab every 10 s. Ones that come sooner are
+dropped, except a command ending, which replaces a pending bell.
+Clicking a notification brings Tero to the front with that tab
+selected.
+
+Permission: Tero asks the system the first time it has something to
+show, then shows it if allowed. If you said no, Settings shows
+"Notifications are off for Tero in System Settings" with a button,
+Open System Settings.
+
+| Where | Name | Values | Default |
+| --- | --- | --- | --- |
+| Settings › General › Notify me when | A long command ends | On / Off | On |
+| | A command is waiting for me | On / Off | On |
+| | A program rings the bell | On / Off | On |
+| | A program sends a notification | On / Off | On |
+| Host editor › Terminal | Notifications | On / Off / As in Settings | As in Settings |
+
+Platforms: macOS uses the user-notification framework through Tero's
+Swift bridge. Linux uses the desktop notification service over D-Bus.
+Windows uses toast notifications. The architecture phase proves macOS
+first, and decides how Linux and Windows are reached without heavy new
+crates.
+
+## 4. Progress from programs
+
+Programs report progress with OSC 9;4. Tero reads it in its own OSC
+reader (the terminal engine drops it), alongside OSC 133.
+
+| OSC 9;4 state | Meaning | Shown as |
+| --- | --- | --- |
+| 0 | Remove | Nothing |
+| 1;n | n % done | A filled bar, n % |
+| 2;n | Error | The bar in the danger tone, n % (or full when n is missing) |
+| 3 | Busy, no amount | A moving bar |
+| 4;n | Paused | The bar in the warning tone, n % |
+
+Values above 100 count as 100. The bar is a thin line along the bottom
+of the tab and the pane header, and the pane facts show "Progress
+45 %". It clears on state 0, when the command ends, and when the
+connection is lost.
+
+OSC 9 with plain text is a notification (section 3). OSC 9 followed by
+a number and `;` is a different program command and is ignored.
+OSC 777;notify;title;body is a notification.
+
+## 5. The keyboard protocol
+
+The terminal engine keeps the mode a program asks for (push, pop,
+query and set, with their stack). Tero's key encoder honours it. Today
+it always sends the old sequences.
+
+| Flag | Meaning | 0.3 |
+| --- | --- | --- |
+| 1 | Disambiguate escape codes | Yes |
+| 2 | Report event types (press, repeat, release) | Yes |
+| 4 | Report alternate keys | Yes |
+| 8 | Report all keys as escape codes | Yes |
+| 16 | Report associated text | Yes |
+
+Keys the app takes (its shortcuts) still go to the app, whatever the
+mode. With no flags set, every key encodes exactly as today, and the
+existing input tests keep passing. Each flag gets tests that compare
+the encoder's output with the protocol's published examples, for
+Enter, Shift+Enter, Tab, Backspace, Escape, the arrows, the function
+keys, letters with each modifier, and keypad keys.
+
+## 6. Links and paths
+
+| Kind | Found by | Opens |
+| --- | --- | --- |
+| OSC 8 link | The cell's link | Its target, if the scheme is `http`, `https` or `mailto`. `file` only in a local session. |
+| Plain web address | `http://` or `https://`, up to a space or a closing bracket that has no opening one, without trailing `.,;:!?` | In the browser |
+| Absolute path on the server | `/` followed by path characters, in an SSH session | In Files, at that path (the file selected, or the folder opened) |
+| Relative path on the server | A word with a `/`, resolved against the shell's folder (OSC 7) | As above; only when the shell has reported its folder |
+| Path on this computer | As above, in a local session | In the system's file manager |
+
+With ⌘ held (Ctrl on Linux and Windows), a link under the pointer is
+underlined and the pointer becomes a hand. A ⌘-click opens it. A plain
+click selects, as today. While ⌘ is held over a link, the pane footer
+shows where it goes: "Opens https://example.com/…", or "Opens
+/var/log/syslog in Files". An OSC 8 link whose text differs from its
+target always shows the target.
+
+The terminal's menu gets **Open link** and **Copy link** when it opens
+over a link.
+
+## 7. Copy from programs (OSC 52)
+
+A program on the server (an editor, tmux) can ask to put text on the
+clipboard.
+
+| Host setting | What happens |
+| --- | --- |
+| Ask (default) | A bar in the pane: "web-1 wants to copy 2.1 KB to your clipboard." with Allow · Always allow for this host · Don't allow |
+| Allow | Copied, and a toast says "Copied from web-1" |
+| Never | Refused without asking |
+
+- Requests to **read** the clipboard are always refused (P5).
+- More than 1 MB is refused: "web-1 tried to copy more than 1 MB."
+- While a bar is open, a newer request replaces the older one.
+- The bar closes when the session ends.
+
+The setting is in Host editor › Terminal, named "Programs may copy to
+the clipboard": Ask / Allow / Never.
+
+## 8. Highlighted words
+
+A host's look gets a list of words to highlight. Each word has a tone:
+red, yellow, green or blue, taken from the terminal scheme's own ANSI
+colours, so it fits every scheme in Night and Day.
+
+- Words match whole words, ignoring case. A word may include spaces
+  ("connection refused").
+- A preset, **Errors and warnings**, adds error, failed, fatal, panic
+  and refused in red, and warn and warning in yellow.
+- Highlighting recolours the text only. It never changes the
+  background, and never applies inside full-screen programs.
+- At most 32 words per look.
+
+Where: the look editor (Settings › Appearance, and the host's own
+look), as a new section, Highlight words.
+
+## Architecture questions to settle (phase 2)
+
+Each is proved with a small throwaway test before the design is built
+on it.
+
+| # | Question | How it is proved |
+| --- | --- | --- |
+| A1 | Can `Handler::disconnected` give the reason, and does it reach the shell task in time to tell `Lost` from `ChannelClosed`? | Tero's demo server dropping the TCP connection, closing the channel, and sending an exit status, one at a time. |
+| A2 | Does the 2 s tick run late, rather than not at all, after a macOS sleep, so the gap shows? Does a keepalive with a reply time out within 5 s on a dead connection? | A real sleep of this Mac, with the log read afterwards. |
+| A3 | Can the Swift bridge raise a notification and hear its click, in the ad hoc signed and the developer-signed build? | A throwaway build that shows one notification. |
+| A4 | Linux and Windows notifications without heavy crates | Research only; decided before design. |
+| A5 | Does iced give key release and repeat events, as flag 2 needs? | A throwaway test that logs key events. |
+| A6 | Can the terminal view draw an underline and a recolour over cells without copying the grid? | A spike in the gallery. |
+
+## Tests
+
+Every rule above gets a unit test, run with the workspace tests:
+
+- The ending of each kind of disconnect, and which ones reconnect.
+- The wait schedule, the jitter bounds, the 15-minute limit, and each
+  stop.
+- The sleep gap rule.
+- Each tab activity: when it starts, its order, and when it clears.
+- The "waiting for you" rule, on recorded output.
+- Each notification rule: out of sight, at least 10 s, at most one per
+  10 s, and its words.
+- OSC 9;4 parsing of every state, and OSC 9 and OSC 777 text.
+- Each keyboard-protocol flag against the published examples.
+- Link finding: web addresses with brackets and punctuation, paths,
+  relative paths with and without OSC 7, and the scheme allow-list.
+- OSC 52: each setting, the 1 MB limit, refused reads, and the bar's
+  replacing and closing.
+- Highlighting: whole words, case, spaces in words, the 32-word limit,
+  and no highlighting on the alternate screen.
+
+## Not verified by this plan
+
+- How each platform's notification centre groups Tero's notifications.
+- The keyboard protocol with real editors and agents. That is checked
+  on the Mac in the audit.
