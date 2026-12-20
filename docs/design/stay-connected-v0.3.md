@@ -86,7 +86,8 @@ at the same moment. A try itself times out after 15 s.
 the last tick. A gap over 10 s means the computer slept. On waking,
 every live session is checked with a keepalive that needs an answer
 within 5 s. If no answer comes, that session counts as `Lost` straight
-away, without the 90 s keepalive limit. No platform API is needed. The
+away, without waiting the two minutes the keepalive rule takes
+(30 s pings, a drop after four without an answer). No platform API is needed. The
 architecture phase proves this on macOS, and checks that the tick runs
 late rather than not at all on Linux and Windows.
 
@@ -317,19 +318,42 @@ colours, so it fits every scheme in Night and Day.
 Where: the look editor (Settings › Appearance, and the host's own
 look), as a new section, Highlight words.
 
-## Architecture questions to settle (phase 2)
+## Architecture (phase 2)
 
-Each is proved with a small throwaway test before the design is built
-on it.
+### What was proved
 
-| # | Question | How it is proved |
+Each risky part was tried in a throwaway test on 2026-12-21, then the
+test was deleted.
+
+| # | Question | Answer |
 | --- | --- | --- |
-| A1 | Can `Handler::disconnected` give the reason, and does it reach the shell task in time to tell `Lost` from `ChannelClosed`? | Tero's demo server dropping the TCP connection, closing the channel, and sending an exit status, one at a time. |
-| A2 | Does the 2 s tick run late, rather than not at all, after a macOS sleep, so the gap shows? Does a keepalive with a reply time out within 5 s on a dead connection? | A real sleep of this Mac, with the log read afterwards. |
-| A3 | Can the Swift bridge raise a notification and hear its click, in the ad hoc signed and the developer-signed build? | A throwaway build that shows one notification. |
-| A4 | Linux and Windows notifications without heavy crates | Research only; decided before design. |
-| A5 | Does iced give key release and repeat events, as flag 2 needs? | A throwaway test that logs key events. |
-| A6 | Can the terminal view draw an underline and a recolour over cells without copying the grid? | A spike in the gallery. |
+| A1 | Can a client tell how a connection ended? | Yes. A test server exited, closed the channel, disconnected, had its TCP cut, and had its path frozen. russh calls `Handler::disconnected` with the reason before the channel reader returns `None`, in the same millisecond. An exit status arrives as `ExitStatus`, then `Eof` and `Close`, with the connection still up. A bare close gives only `Close`, with the connection still up. A disconnect gives `ReceivedDisconnect` with the server's message. A cut gives an I/O error. A frozen path gives `KeepaliveTimeout` after (max + 1) × interval. |
+| A1b | Can a dead path be found in seconds? | Yes. Opening a channel needs the server's answer: with a 2 s timeout it reported "no answer" on the frozen path. That is the wake check: open a channel, close it at once, and count no answer in 5 s as `Lost`. |
+| A2 | Does a timer show the sleep gap? | By design: `Instant` doesn't advance while macOS sleeps, so the 2 s tick fires late and the wall clock shows the gap. **Not yet seen on a real sleep.** It is checked on the Mac in the design phase, and on Linux and Windows in the audit. |
+| A3 | Notifications on macOS | `objc2-user-notifications` 0.2, from the same family and version as the `objc2-app-kit` Tero uses, is already in Cargo.lock. Tero calls it in-process, with a delegate for clicks, so the Swift bridge isn't needed. **Not yet shown on screen:** the permission prompt is yours to answer, so it is tried with you in the design phase. |
+| A4 | Notifications on Linux and Windows | Linux: `zbus` is already built on Linux for the keychain, so Tero calls the desktop notification service with it, and hears clicks through its `ActionInvoked` signal. Windows: toast notifications through the `windows` crate, which is already in the tree. A toast needs the app's ID, which the installer's Start menu shortcut sets. No heavy new crate either way. |
+| A5 | Key release and repeat for the keyboard protocol | iced 0.14 gives `KeyPressed { repeat }`, `KeyReleased`, the physical key, and the key with and without Shift. That is all five flags need; the base-layout key is optional in the protocol and left out. |
+| A6 | Drawing links and highlights without copying the grid | The terminal view already picks each cell's colour and underline as it draws. Links and highlights become spans found on the visible rows only, kept until the grid changes, and read in that same loop. |
+
+### Where the code goes
+
+| Crate | Module | What it holds |
+| --- | --- | --- |
+| tero-core | `shell.rs` | `ShellEvent::Ended(Ending)` replaces `Exit(Option<u32>)`. |
+| | `client.rs` | The handler keeps the disconnect reason for the shell task. `Connection::probe(timeout)` is the wake check. |
+| | `reconnect.rs` (new) | The retry rules and wait schedule, pure: time and randomness are passed in, so tests are exact. |
+| | `model.rs`, `settings.rs` | Host: `reconnect`, `notify`, `clipboard`. Settings: the reconnect and notification defaults. |
+| | `history.rs` | The log's `Dropped` and `Reconnected` events. |
+| tero-term | `osc.rs` (new, out of `marks.rs`) | Tero's own OSC reader: 133 and 7 as today, plus 9, 9;4 and 777. |
+| | `activity.rs` (new) | The tab activity rules, pure. |
+| | `input/` (from `input.rs`) | `legacy.rs` for today's encoding, and `progressive.rs` for the keyboard protocol. |
+| | `links.rs`, `highlight.rs` (new) | Finding spans on a row, pure. |
+| | `model.rs` | `Output` gains `Notify`, `Progress`, `Clipboard`. |
+| tero-ui | components | Activity mark, progress line, session bar (the bar under a terminal), permission bar. Each gets a gallery demo first. |
+| tero-app | `app/reconnect.rs` (new) | Retries, the sleep tick, and the wake check. |
+| | `notify/` (new) | One `Notifier` with `macos.rs`, `linux.rs` and `windows.rs`. The rules for when to notify sit in `notify/rules.rs`, pure. |
+| | `session.rs` | `Status::Reconnecting(Retry)`, activity, progress, the OSC 52 request. |
+| | `screen/sessions.rs` | The session bar, the divider, links on hover. |
 
 ## Tests
 

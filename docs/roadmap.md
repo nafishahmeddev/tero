@@ -31,9 +31,9 @@ when a session needs you. Plan:
 
 | Phase | State |
 | --- | --- |
-| Plan | ✱ |
-| Architecture | ○ |
-| Design | ○ |
+| Plan | ✓ |
+| Architecture | ✓ (two checks wait for the Mac: a real sleep, and the notification prompt) |
+| Design | ✱ |
 | Logic | ○ |
 | Audit | ○ |
 
