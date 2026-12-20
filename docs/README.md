@@ -12,6 +12,7 @@
 
 | Page | Topic |
 | --- | --- |
+| [research/next-features.md](research/next-features.md) | What people ask for in SSH clients, what Tero lacks, and what to build next, in order. |
 | [research/safes.md](research/safes.md) | Encrypted safes: the file format, keys, sharing and migration. |
 | [research/ssh-auth.md](research/ssh-auth.md) | SSH sign-in methods, and what Tero supports. |
 | [research/terminal-shortcuts.md](research/terminal-shortcuts.md) | Which keys the app handles and which go to the shell, on each platform. |
