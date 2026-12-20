@@ -141,6 +141,39 @@ unless it says so.
       first run and Settings, and handle two computers changing it at
       once.
 
+## Proposed releases
+
+| Release | Contents | Why together |
+| --- | --- | --- |
+| 0.3 "Stay connected" | Items 1, 2 and 5 | Each is small alone; together they let you leave work running and come back to it. Tero already has the parts they build on: OSC 133 marks, the bell event, link data in cells. |
+| 0.4 "Keys and config" | Items 4, 6 and 7 | All touch how a connection is set up and signed in. |
+| 0.5 "Server-side workspace" | Item 3 | Needs 0.3's reattach. tmux 3.2 or later (2021) for flow control; Ubuntu Server ships tmux. |
+| Later | Items 8 to 11 | Smaller demand, or wait on your decisions. |
+
+### 0.3 in detail
+
+- **Reconnect by itself.** After a drop: wait 1, 2, 4, 8, then 30 s
+  between tries, and try at once when the Mac wakes or the network comes
+  back. Stop after 10 minutes or on a refused sign-in. Secrets come from
+  the safe or the keychain as for a first connection; a host that needs
+  a typed password waits for you instead of retrying.
+- **Keep session on the server** (host setting, off by default). Tero
+  runs `tmux new-session -A -s tero-<tab>` (or `screen -xRR`) as the
+  remote command when one is installed, and says so when neither is.
+  The tab keeps its name across reconnects.
+- **Tab states:** new output, waiting for input (a prompt mark with no
+  command), running, done, failed (OSC 133 exit code), bell.
+- **Notifications:** when a command that ran over 10 s ends in a tab
+  you're not looking at, or a background tab rings. Per host, and
+  Settings › General for all.
+- **Links:** ⌘-click (Ctrl-click elsewhere) on an OSC 8 link or a plain
+  URL. Underlined on hover only.
+- **OSC 52 copy:** off by default; asks once per host.
+- **Highlight words:** a list in the host's look, with the scheme's own
+  colours.
+- Tests: the backoff schedule, the stop rules, each tab state from
+  recorded OSC 133 streams, URL detection, and the OSC 52 permission.
+
 ## Not recommended now
 
 | Idea | Why not |
