@@ -43,11 +43,17 @@ fi
 # the safe key, even after "Always Allow". Signing with one lasting
 # identity (TERO_SIGN_IDENTITY: a Developer ID, or a local code-signing
 # certificate) keeps the requirement the same from build to build.
-# Without TERO_SIGN_IDENTITY, a local "Tero Local" certificate is used when
-# the login keychain has one (see docs/releasing.md, "Signing").
-if [ -z "${TERO_SIGN_IDENTITY:-}" ] &&
-  security find-identity -v -p codesigning 2>/dev/null | grep -q '"Tero Local"'; then
-  TERO_SIGN_IDENTITY="Tero Local"
+# Without TERO_SIGN_IDENTITY, the first lasting identity in the login
+# keychain is used, never a revoked or expired one, and by its SHA-1 so two
+# of the same name can't clash: a Developer ID, then an Apple Development
+# certificate (free with an Apple ID in Xcode), then a local "Tero Local"
+# one (see docs/releasing.md, "Signing").
+if [ -z "${TERO_SIGN_IDENTITY:-}" ]; then
+  found="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  for kind in '"Developer ID Application: ' '"Apple Development: ' '"Tero Local"'; do
+    TERO_SIGN_IDENTITY="$(printf '%s\n' "$found" | grep -F "$kind" | grep -v CSSMERR | head -1 | awk '{print $2}' || true)"
+    if [ -n "$TERO_SIGN_IDENTITY" ]; then break; fi
+  done
 fi
 if [ -n "${TERO_SIGN_IDENTITY:-}" ]; then
   # TERO_SIGN_HARDENED=1 (release builds with a Developer ID) adds the

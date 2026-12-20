@@ -69,8 +69,10 @@ A Developer ID certificate needs a paid Apple Developer membership.
 ## Signing local builds
 
 `scripts/bundle-macos.sh` signs with `TERO_SIGN_IDENTITY` when it is
-set. Otherwise it uses a code-signing certificate named "Tero Local"
-when the login keychain has one, and signs ad hoc when it has neither.
+set. Otherwise it uses the first of these the login keychain has: a
+Developer ID Application certificate, an Apple Development certificate
+(Xcode makes one for any Apple ID), or a certificate named "Tero Local".
+With none of them it signs ad hoc.
 
 The keychain trusts an app by its signature, so one lasting identity
 keeps "Always Allow" working across rebuilds. To create a local
