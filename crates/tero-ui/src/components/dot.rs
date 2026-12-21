@@ -359,6 +359,55 @@ fn spin(now: Instant) -> f32 {
     (now.saturating_duration_since(epoch).as_secs_f32() % period) / period
 }
 
+/// News on a title-bar button (a newer Tero): a layer over the whole
+/// button that draws a dot in `tone` on its icon's top right corner, cut
+/// out of the icon by a ring of the button's own face: lit while `lit`,
+/// as under the pointer when the pointer is over it, else the title bar.
+pub fn note_dot<'a, M: 'a>(tone: Tone, lit: bool) -> iced::Element<'a, M, Theme, Renderer> {
+    Element::new(Note { tone, lit })
+}
+
+struct Note {
+    tone: Tone,
+    lit: bool,
+}
+
+impl<M> Widget<M, Theme, Renderer> for Note {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _r: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let b = layout.bounds();
+        let inset = tokens::space::XS + extent() / 2.0;
+        let center = Point::new(b.x + b.width - inset, b.y + inset);
+        let k = &theme.chrome;
+        let face = if self.lit {
+            k.tab_active
+        } else if cursor.is_over(b) {
+            k.tab_hover
+        } else {
+            k.bg
+        };
+        let dot = tokens::size::STATUS_DOT / 2.0;
+        circle(renderer, center, dot + tokens::size::BADGE_CUTOUT, face);
+        circle(renderer, center, dot, theme.tone(self.tone).solid);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

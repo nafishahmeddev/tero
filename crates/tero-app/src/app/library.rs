@@ -369,6 +369,12 @@ impl App {
         );
         match settings::update(&mut self.preferences, &self.settings, msg) {
             settings::Action::None => {}
+            settings::Action::CheckForUpdates => {
+                return self.on_update(super::UpdateMessage::Now);
+            }
+            settings::Action::SeeWhatsNew => {
+                return self.on_update(super::UpdateMessage::SeeWhatsNew);
+            }
             settings::Action::NotificationSettings => {
                 crate::platform::notify::open_settings();
             }
@@ -482,7 +488,7 @@ impl App {
 
     pub(super) fn tick(&mut self) {
         self.toasts
-            .retain(|t| t.born.elapsed() < Duration::from_millis(4500));
+            .retain(|t| t.action.is_some() || t.born.elapsed() < Duration::from_millis(4500));
     }
 
     pub(super) fn after_keys_changed(&mut self) {

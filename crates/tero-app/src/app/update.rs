@@ -53,6 +53,7 @@ impl App {
             Message::Away(msg) => return self.on_away(msg),
             Message::WindowFocus(on) => return self.window_focus(on),
             Message::Quiet => self.look_for_questions(),
+            Message::Update(m) => return self.on_update(m),
             Message::Link(id, e) => return self.on_link(id, e),
             Message::OpenMenuLink(id) => return self.open_menu_link(id),
             Message::CopyMenuLink(id) => return self.copy_menu_link(id),

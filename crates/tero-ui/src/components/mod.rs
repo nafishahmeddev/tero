@@ -95,13 +95,13 @@ pub use centered::{centered_fit, centered_scroll};
 pub use check::{check, check_maybe};
 pub use chrome::{
     ChromeBar, ChromeTab, Strip, StripView, chrome_home, chrome_icon, chrome_toggle,
-    chrome_unavailable, tab_widths,
+    chrome_toggle_noted, chrome_unavailable, tab_widths,
 };
 pub use connect::{
     ChallengeCard, HostKeyCard, SecretCard, challenge_card, host_key_card, secret_card,
 };
 pub use dialog::{DialogSection, Fit, dialog_layer, large_dialog, opening};
-pub use dot::{Activity, Presence, activity, presence, presence_badge, status_dot};
+pub use dot::{Activity, Presence, activity, note_dot, presence, presence_badge, status_dot};
 pub use empty_state::empty_state;
 pub use file_list::{FileColumns, FileKind, FileRow, file_header};
 pub use ghost::{drag_ghost, with_ghost};

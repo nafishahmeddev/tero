@@ -1,7 +1,7 @@
 //! Settings: a dialog over the window, its sections at the left.
 //! Changes apply as they are made; there is nothing to save.
 use super::appearance;
-use crate::app::{AiKey, AiTest, SafeForm, SafeMessage};
+use crate::app::{AiKey, AiTest, Check, RUNNING, SafeForm, SafeMessage};
 use crate::assist;
 use crate::look::LookEdit;
 use crate::platform::notify::Permission;
@@ -143,6 +143,12 @@ pub enum Message {
     SaveKey,
     Ai(AiAction),
     Reset,
+    /// Check for a newer Tero now.
+    CheckForUpdates,
+    /// Open the newer version's release page.
+    SeeWhatsNew,
+    /// Check once a day by itself, or only when asked.
+    CheckAutomatically(bool),
 }
 
 /// Something Settings › AI asks the app to do.
@@ -168,6 +174,8 @@ pub enum Action {
     Ai(AiAction),
     /// Preferences changed: save and apply them.
     Changed(Box<Settings>),
+    CheckForUpdates,
+    SeeWhatsNew,
 }
 
 /// A scrollback choice, shown with its unit.
@@ -220,6 +228,9 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
         Message::Reconnect(on) => next.terminal.reconnect = on,
         Message::Notify(n) => next.notify = n,
         Message::NotificationSettings => return Action::NotificationSettings,
+        Message::CheckForUpdates => return Action::CheckForUpdates,
+        Message::SeeWhatsNew => return Action::SeeWhatsNew,
+        Message::CheckAutomatically(on) => next.updates.automatic = on,
         Message::Assist(on) => next.ai.enabled = on,
         Message::Provider(p) => {
             state.drop_key();
@@ -282,11 +293,19 @@ pub struct Ai {
 }
 
 /// The dialog, on the section last shown.
+/// What Settings › About shows of checking for a newer Tero.
+pub struct Updates<'a> {
+    pub check: &'a Check,
+    pub zone: &'a tero_ui::format::TimeZone,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     state: &'a State,
     settings: &'a Settings,
     safes: Safes<'a>,
     ai: Ai,
+    updates: Updates<'a>,
     installed_fonts: &'a [String],
     theme: &'a Theme,
 ) -> Element<'a, Message> {
@@ -310,7 +329,7 @@ pub fn view<'a>(
         Section::Appearance => look(settings),
         Section::Shortcuts => shortcuts(),
         Section::Safes => safes_section(safes),
-        Section::About => about(),
+        Section::About => about(settings.updates.automatic, updates),
     };
     let sections = Section::ALL
         .iter()
@@ -773,15 +792,19 @@ fn shortcuts<'a>() -> Element<'a, Message> {
     .into()
 }
 
-/// The version, and the open-source parts Tero ships with their licences.
-fn about<'a>() -> Element<'a, Message> {
+/// The version and whether a newer one is out, and the open-source parts
+/// Tero ships with their licences.
+fn about<'a>(automatic: bool, updates: Updates<'a>) -> Element<'a, Message> {
     let version = settings_group(
         "Tero",
-        [setting_row(
-            "Version",
-            None,
-            typography::body(env!("CARGO_PKG_VERSION")),
-        )],
+        [
+            version_row(updates),
+            setting_row(
+                "Check for updates automatically",
+                Some("Asks GitHub once a day. Nothing about you or your hosts is sent."),
+                switch(automatic, Message::CheckAutomatically),
+            ),
+        ],
     );
     let parts = settings_group(
         "Open-source parts",
@@ -792,6 +815,42 @@ fn about<'a>() -> Element<'a, Message> {
     column![version, parts]
         .spacing(tokens::form::GROUP_GAP)
         .into()
+}
+
+/// Where checking for a newer Tero stands, and the one thing to do.
+fn version_row<'a>(u: Updates<'a>) -> Element<'a, Message> {
+    let check = |label: &'static str| {
+        Button::secondary(label)
+            .size(Size::Sm)
+            .on_press(Message::CheckForUpdates)
+    };
+    let (words, button) = match u.check {
+        Check::Never => (format!("Tero {RUNNING}"), check("Check for updates")),
+        Check::Checking { .. } => (
+            "Checking for updates…".to_owned(),
+            Button::secondary("Check for updates")
+                .size(Size::Sm)
+                .icon(Icon::Spinner),
+        ),
+        Check::UpToDate { at } => (
+            format!(
+                "Tero {RUNNING} is up to date · checked {}",
+                tero_ui::format::clock(*at, u.zone)
+            ),
+            check("Check for updates"),
+        ),
+        Check::Available(v) => (
+            format!("Tero {v} is available"),
+            Button::primary("See what's new")
+                .size(Size::Sm)
+                .on_press(Message::SeeWhatsNew),
+        ),
+        Check::Failed(f) => (
+            format!("Couldn't check for updates: {}", f.words()),
+            check("Try again"),
+        ),
+    };
+    setting_row_text("Version", words, button)
 }
 
 /// What Tero bundles, and under which licence.

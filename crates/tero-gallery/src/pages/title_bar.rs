@@ -5,7 +5,7 @@ use crate::Message;
 use iced::widget::{column, container, row, space};
 use std::rc::Rc;
 use tero_ui::components::{
-    ChromeBar, ChromeTab, Strip, StripView, chrome_icon, chrome_toggle, typography,
+    ChromeBar, ChromeTab, Strip, StripView, chrome_toggle, chrome_toggle_noted, typography,
 };
 use tero_ui::{Element, Glyph, Icon, OsMark, tokens};
 
@@ -37,6 +37,16 @@ fn glyph(i: usize) -> Glyph {
 /// The app's title bar with `count` session tabs, the first in front.
 /// `view` is where the strip is scrolled (the fades follow it).
 pub fn bar<M: Clone + 'static>(count: usize, view: StripView, noop: M) -> Element<'static, M> {
+    noted_bar(count, view, noop, false)
+}
+
+/// [`bar`], with the Settings gear `noted` while a newer Tero is out.
+fn noted_bar<M: Clone + 'static>(
+    count: usize,
+    view: StripView,
+    noop: M,
+    noted: bool,
+) -> Element<'static, M> {
     let m = noop.clone();
     // The safe tab names the safe in use; its caret lists every safe.
     let safe = ChromeTab::new("Personal", noop.clone())
@@ -66,7 +76,7 @@ pub fn bar<M: Clone + 'static>(count: usize, view: StripView, noop: M) -> Elemen
         trailing: Some(
             row![
                 chrome_toggle(Icon::SidePanel, "Side panel", false, noop.clone()),
-                chrome_icon(Icon::Settings, "Settings", noop.clone()),
+                chrome_toggle_noted(Icon::Settings, "Settings", false, noted, noop.clone()),
             ]
             .spacing(tokens::space::XS)
             .into(),
@@ -103,5 +113,13 @@ pub fn page() -> Element<'static, Message> {
             .spacing(tokens::space::SM),
         );
     }
-    list.into()
+    list.push(
+        column![
+            typography::label("A newer Tero is out"),
+            container(noted_bar(2, StripView::default(), Message::Noop, true))
+                .height(tokens::layout::CHROME_HEIGHT),
+        ]
+        .spacing(tokens::space::SM),
+    )
+    .into()
 }

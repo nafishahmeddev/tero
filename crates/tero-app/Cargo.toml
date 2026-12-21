@@ -13,6 +13,7 @@ name = "tero"
 path = "src/main.rs"
 
 [dependencies]
+semver = "1"
 tero-ai = { path = "../tero-ai" }
 tero-core = { path = "../tero-core" }
 tero-ui = { path = "../tero-ui" }

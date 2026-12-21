@@ -26,6 +26,7 @@ pub mod socks5;
 pub mod ssh_config;
 mod start;
 pub mod tunnel;
+pub mod updates;
 
 pub use client::{
     Challenge, ChallengePrompt, Connection, HostKeyDecision, HostKeyVerifier, Lost, SignInMethod,

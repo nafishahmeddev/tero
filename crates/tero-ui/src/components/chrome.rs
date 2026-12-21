@@ -338,6 +338,40 @@ pub fn chrome_toggle<'a, M: Clone + 'a>(
     )
 }
 
+/// A [`chrome_toggle`] with news: a small accent dot on its icon's corner
+/// (Settings, while a newer Tero is out).
+pub fn chrome_toggle_noted<'a, M: Clone + 'a>(
+    icon: Icon,
+    label: &'a str,
+    on: bool,
+    noted: bool,
+    on_press: M,
+) -> Element<'a, M> {
+    let glyph = container(icon.view(tokens::icon::CHROME, TextClass::Inherit)).center(Length::Fill);
+    let face: Element<'a, M> = if noted {
+        iced::widget::stack![glyph, super::note_dot(Tone::Accent, on)].into()
+    } else {
+        glyph.into()
+    };
+    tip(
+        button(face)
+            .padding(0)
+            .width(tokens::layout::CHROME_TAB_HEIGHT)
+            .height(tokens::layout::CHROME_TAB_HEIGHT)
+            .class(if on {
+                Class::ChromeTab {
+                    active: true,
+                    session: false,
+                }
+            } else {
+                Class::ChromeIcon
+            })
+            .on_press(on_press),
+        label,
+        Position::Bottom,
+    )
+}
+
 /// A [`chrome_toggle`] that does nothing now; the tip says why.
 pub fn chrome_unavailable<'a, M: Clone + 'a>(icon: Icon, why: &'a str) -> Element<'a, M> {
     tip(

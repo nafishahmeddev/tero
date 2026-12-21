@@ -766,24 +766,35 @@ pub fn feedback<'a>() -> Element<'a, Message> {
                     Tone::Success,
                     "Connected to api-prod-01",
                     "via bastion · 38 ms",
+                    None,
                     Some(Message::Noop)
                 ),
                 toast(
                     Tone::Warning,
                     "Host key not yet trusted",
                     "Verify the fingerprint before continuing.",
+                    None,
                     Some(Message::Noop)
                 ),
                 toast(
                     Tone::Danger,
                     "Authentication failed",
                     "Server rejected key id_ed25519.",
+                    None,
                     Some(Message::Noop)
                 ),
                 toast(
                     Tone::Info,
                     "Tunnel started",
                     "localhost:5432 to db:5432",
+                    None,
+                    Some(Message::Noop)
+                ),
+                toast(
+                    Tone::Accent,
+                    "Tero 0.3.1 is available",
+                    "You have 0.3.0.",
+                    Some(("See what's new", Message::Noop)),
                     Some(Message::Noop)
                 ),
             ])

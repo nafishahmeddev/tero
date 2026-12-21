@@ -16,8 +16,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use tero_ui::components::library::{Sort, ViewMode};
 use tero_ui::components::{
-    Button, ChromeBar, ChromeTab, MenuEntry, MenuItem, SidePane, Strip, TextField, chrome_toggle,
-    drag_ghost, form_section, layers, logo, menu, nav_icon, nav_item, scroll_padded, toast,
+    Button, ChromeBar, ChromeTab, MenuEntry, MenuItem, SidePane, Strip, TextField,
+    chrome_toggle_noted, drag_ghost, form_section, layers, logo, menu, nav_icon, nav_item,
+    scroll_padded, toast,
 };
 use tero_ui::style::container::Class as Box_;
 use tero_ui::{Breakpoint, Element, Icon, tokens};
@@ -254,6 +255,10 @@ impl App {
                     key: self.ai.key,
                     requests: self.safe.ai_requests.len(),
                 },
+                settings::Updates {
+                    check: &self.update,
+                    zone: &self.time_zone,
+                },
                 &self.installed_fonts,
                 &self.theme,
             )
@@ -346,11 +351,15 @@ impl App {
         if self.toasts.is_empty() {
             return layered.into();
         }
-        let toasts = column(
-            self.toasts
-                .iter()
-                .map(|t| toast(t.tone, &t.title, &t.body, Some(Message::DismissToast(t.id)))),
-        )
+        let toasts = column(self.toasts.iter().map(|t| {
+            toast(
+                t.tone,
+                &t.title,
+                &t.body,
+                t.action.as_ref().map(|(l, m)| (l.as_str(), m.clone())),
+                Some(Message::DismissToast(t.id)),
+            )
+        }))
         .spacing(tokens::space::SM);
         // Toasts keep clear of a pane at the right, so they never cover
         // its buttons.
@@ -469,10 +478,11 @@ impl App {
         if in_session && let Some(tools) = sessions::chrome_tools(&self.tabs, self.session_cx()) {
             r = r.push(tools);
         }
-        let gear = chrome_toggle(
+        let gear = chrome_toggle_noted(
             Icon::Settings,
             "Settings  ⌘,",
             self.settings_open(),
+            self.update.newer().is_some(),
             Message::Settings(if self.settings_open() {
                 settings::Message::Close
             } else {

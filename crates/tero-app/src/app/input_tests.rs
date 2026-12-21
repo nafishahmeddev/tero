@@ -2803,3 +2803,90 @@ mod watching {
         }
     }
 }
+
+mod updating {
+    use super::*;
+    use crate::app::{Check, UpdateMessage};
+    use semver::Version;
+    use tero_core::updates::{Failure, Found};
+
+    fn answer(f: &mut Fixture, quiet: bool, result: Result<Found, Failure>) {
+        f.send(vec![Message::Update(UpdateMessage::Checked {
+            quiet,
+            result,
+        })]);
+    }
+
+    fn found(v: &str) -> Result<Found, Failure> {
+        Ok(Found {
+            latest: Some(Version::parse(v).expect("version")),
+            etag: Some("\"t\"".into()),
+        })
+    }
+
+    fn news(f: &Fixture) -> usize {
+        f.app
+            .toasts
+            .iter()
+            .filter(|t| t.title.ends_with("is available"))
+            .count()
+    }
+
+    #[test]
+    fn a_newer_version_is_told_once_and_marks_the_gear() {
+        let mut f = fixture("update-news");
+        f.send(vec![Message::Update(UpdateMessage::Now)]);
+        assert_eq!(f.app.update, Check::Checking { quiet: false });
+        answer(&mut f, false, found("999.0.0"));
+        assert_eq!(f.app.update, Check::Available(Version::new(999, 0, 0)));
+        assert_eq!(news(&f), 1);
+        assert!(f.app.toasts.iter().all(|t| t.action.is_some()), "it waits");
+        assert_eq!(f.app.settings.updates.latest.as_deref(), Some("999.0.0"));
+        // Closed, it doesn't come back for that version.
+        let id = f.app.toasts[0].id;
+        f.send(vec![Message::DismissToast(id)]);
+        answer(&mut f, true, found("999.0.0"));
+        assert_eq!(news(&f), 0);
+        // A newer one brings it back.
+        answer(&mut f, true, found("999.1.0"));
+        assert_eq!(news(&f), 1);
+    }
+
+    #[test]
+    fn the_running_version_is_up_to_date() {
+        let mut f = fixture("update-same");
+        answer(&mut f, false, found(crate::app::RUNNING));
+        assert!(matches!(f.app.update, Check::UpToDate { .. }));
+        assert_eq!(news(&f), 0);
+        assert!(f.app.settings.updates.checked.is_some());
+    }
+
+    #[test]
+    fn a_quiet_check_that_fails_says_nothing_and_an_asked_one_says_why() {
+        let mut f = fixture("update-fail");
+        f.app.update = Check::UpToDate { at: 5 };
+        f.send(vec![Message::Update(UpdateMessage::Due)]);
+        assert_eq!(f.app.update, Check::Checking { quiet: true });
+        answer(&mut f, true, Err(Failure::Offline));
+        assert_eq!(f.app.update, Check::UpToDate { at: 5 }, "as before");
+        assert!(f.app.toasts.is_empty());
+        f.send(vec![Message::Update(UpdateMessage::Now)]);
+        answer(&mut f, false, Err(Failure::Wait));
+        assert_eq!(f.app.update, Check::Failed(Failure::Wait));
+    }
+
+    #[test]
+    fn no_quiet_check_when_off_or_not_yet_due() {
+        let mut f = fixture("update-off");
+        f.app.settings.updates.automatic = false;
+        f.send(vec![Message::Update(UpdateMessage::Due)]);
+        assert_eq!(f.app.update, Check::Never);
+        f.app.settings.updates.automatic = true;
+        f.app.settings.updates.checked = Some(tero_core::history::now());
+        f.send(vec![Message::Update(UpdateMessage::Due)]);
+        assert_eq!(f.app.update, Check::Never);
+        // Asked, it checks whenever the last one was.
+        f.send(vec![Message::Update(UpdateMessage::Now)]);
+        assert_eq!(f.app.update, Check::Checking { quiet: false });
+    }
+}

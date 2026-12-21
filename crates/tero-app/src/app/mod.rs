@@ -20,6 +20,7 @@ mod onboarding;
 mod prompts;
 mod reconnect;
 mod safes;
+mod updates;
 mod watching;
 pub use safes::{SafeForm, SafeMessage, SafeState};
 #[cfg(test)]
@@ -37,6 +38,7 @@ pub use ai::{
 pub use copying::CopyAnswer;
 pub use links::{icon as link_icon, opening, words as link_words};
 pub use reconnect::AwayMessage;
+pub use updates::{Check, RUNNING, UpdateMessage};
 pub use workspaces::{Rename, WorkspaceMessage};
 
 use crate::look::{self, LookEdit};
@@ -151,6 +153,8 @@ pub enum Message {
     /// Open, or copy, the link the terminal's menu opened over.
     OpenMenuLink(SessionId),
     CopyMenuLink(SessionId),
+    /// Checking for a newer Tero.
+    Update(UpdateMessage),
     /// Your answer to a program's request to copy.
     CopyAnswer(SessionId, copying::CopyAnswer),
     /// A notification about this session was clicked.
@@ -219,7 +223,12 @@ struct Toast {
     title: String,
     body: String,
     born: Instant,
+    /// One thing to do about it. A toast with one stays until closed.
+    action: Option<(String, Message)>,
 }
+
+/// How often a due update check is looked for.
+const UPDATE_LOOK: Duration = Duration::from_secs(60 * 60);
 
 pub struct App {
     /// What the safe in use holds (empty while none is open).
@@ -281,6 +290,10 @@ pub struct App {
     /// leads to a prompt instead of a loop.
     from_keychain: HashMap<SessionId, HashSet<SecretKind>>,
     toasts: Vec<Toast>,
+    /// Where checking for a newer Tero stands.
+    update: Check,
+    /// Where it stood before the check now out, for a quiet one that fails.
+    update_before: Option<Check>,
     next_id: u64,
     /// The wall clock at the last tick of the sleep watch.
     last_tick: Option<std::time::SystemTime>,
@@ -372,6 +385,8 @@ impl App {
             to_remember: HashMap::new(),
             from_keychain: HashMap::new(),
             toasts: Vec::new(),
+            update: Check::Never,
+            update_before: None,
             next_id: 1,
             last_tick: None,
             window_focused: true,
@@ -379,6 +394,7 @@ impl App {
             shot_started: false,
             onboarding: None,
         };
+        app.update = Check::from_kept(&app.settings.updates);
         if let Some(e) = home_error {
             app.toast(Tone::Warning, "Using a folder here for Tero's files", e);
         }
@@ -396,7 +412,10 @@ impl App {
         );
         let system = iced::system::theme().map(Message::SystemTheme);
         let buttons = Task::done(Message::PlaceWindowButtons);
-        (app, Task::batch([open, fonts, system, buttons]))
+        (
+            app,
+            Task::batch([open, fonts, system, buttons, updates::after_start()]),
+        )
     }
 
     pub fn title(&self) -> String {
@@ -424,13 +443,35 @@ impl App {
     }
 
     fn toast(&mut self, tone: Tone, title: impl Into<String>, body: impl Into<String>) {
+        self.push_toast(tone, title.into(), body.into(), None);
+    }
+
+    /// A toast with one thing to do about it; it stays until closed.
+    fn toast_with(
+        &mut self,
+        tone: Tone,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        (label, m): (&str, Message),
+    ) {
+        self.push_toast(tone, title.into(), body.into(), Some((label.to_owned(), m)));
+    }
+
+    fn push_toast(
+        &mut self,
+        tone: Tone,
+        title: String,
+        body: String,
+        action: Option<(String, Message)>,
+    ) {
         let id = self.id();
         self.toasts.push(Toast {
             id,
             tone,
-            title: title.into(),
-            body: body.into(),
+            title,
+            body,
             born: Instant::now(),
+            action,
         });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
@@ -563,9 +604,13 @@ impl App {
             && self.side_panel
             && self.side_tab == SideTab::Host
             && self.active_session().is_some_and(Session::is_live);
-        if !self.toasts.is_empty() || live_clock {
+        // A toast with an action waits to be closed: it needs no clock.
+        let fading = self.toasts.iter().any(|t| t.action.is_none());
+        if fading || live_clock {
             subs.push(time::every(Duration::from_millis(500)).map(|_| Message::Tick));
         }
+        // A quiet check is looked for every hour: due once a day.
+        subs.push(time::every(UPDATE_LOOK).map(|_| Message::Update(UpdateMessage::Due)));
         if let Some(every) = self.away_clock() {
             subs.push(time::every(every).map(|_| Message::Away(reconnect::AwayMessage::Tick)));
         }

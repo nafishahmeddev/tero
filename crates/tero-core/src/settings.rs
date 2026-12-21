@@ -201,6 +201,8 @@ pub struct Settings {
     pub ai: AiSettings,
     /// When a system notification is raised.
     pub notify: NotifySettings,
+    /// Checking for a newer Tero.
+    pub updates: crate::updates::UpdateSettings,
     /// Every safe this computer knows, and the one open last.
     pub shelf: crate::safe::shelf::Shelf,
 }
@@ -347,6 +349,12 @@ mod tests {
             notify: NotifySettings {
                 waiting: false,
                 ..NotifySettings::default()
+            },
+            updates: crate::updates::UpdateSettings {
+                checked: Some(1_700_000_000),
+                etag: Some("\"abc\"".into()),
+                latest: Some("0.3.1".into()),
+                ..crate::updates::UpdateSettings::default()
             },
             ai: AiSettings {
                 enabled: true,

@@ -70,7 +70,7 @@ pub fn icon(o: &Opening) -> Icon {
 }
 
 /// Hand an address to the system: its browser, or its mail app.
-fn open_address(url: String) -> Task<Message> {
+pub(super) fn open_address(url: String) -> Task<Message> {
     run(move || {
         #[cfg(target_os = "macos")]
         let mut c = std::process::Command::new("/usr/bin/open");
