@@ -1,4 +1,4 @@
-use crate::client::{Connection, Handler};
+use crate::client::{Connection, Handler, Lost};
 use crate::start;
 use anyhow::Result;
 use russh::client::{Handle, Msg};
@@ -11,7 +11,58 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone)]
 pub enum ShellEvent {
     Output(Vec<u8>),
-    Exit(Option<u32>),
+    /// The shell is gone, and how; nothing follows.
+    Ended(Ending),
+}
+
+/// How a shell ended. Each way has its own state and words, so a
+/// session is never lost silently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// The shell exited with this code.
+    Exited(u32),
+    /// The shell was ended by this signal ("TERM").
+    Signal(String),
+    /// The channel closed with no status while the connection stayed up
+    /// (or a local shell ended without one).
+    ChannelClosed,
+    /// The connection ended under it.
+    Lost(Lost),
+    /// You closed it.
+    ClosedByYou,
+}
+
+impl Ending {
+    /// Only a lost connection is worth trying again by itself: every
+    /// other ending was the shell's, or yours.
+    pub fn reconnects(&self) -> bool {
+        matches!(self, Ending::Lost(_))
+    }
+
+    /// "Session ended (exit code 0)", "Session ended (signal TERM)".
+    pub fn words(&self) -> String {
+        match self {
+            Ending::Exited(c) => format!("Session ended (exit code {c})"),
+            Ending::Signal(s) => format!("Session ended (signal {s})"),
+            Ending::ChannelClosed | Ending::ClosedByYou => "Session ended".into(),
+            Ending::Lost(_) => "Connection lost".into(),
+        }
+    }
+}
+
+/// How a shell's channel stopped, read with what the connection says:
+/// the server's exit status or signal if it sent one, else the reason
+/// the connection went if it went, else a bare close.
+fn ending(status: Option<u32>, signal: Option<String>, lost: Option<Lost>, by_you: bool) -> Ending {
+    if by_you {
+        return Ending::ClosedByYou;
+    }
+    match (status, signal, lost) {
+        (Some(c), _, _) => Ending::Exited(c),
+        (None, Some(s), _) => Ending::Signal(s),
+        (None, None, Some(l)) => Ending::Lost(l),
+        (None, None, None) => Ending::ChannelClosed,
+    }
 }
 
 /// Commands going into an interactive shell.
@@ -88,9 +139,12 @@ impl Connection {
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         // Not held: the connection ends with the last who holds it.
         let (handle, term) = (Arc::downgrade(&self.handle), term.to_owned());
+        let gone = self.gone.clone();
 
         tokio::spawn(async move {
             let mut exit = None;
+            let mut signal = None;
+            let mut by_you = false;
             loop {
                 tokio::select! {
                     msg = reader.wait() => match msg {
@@ -108,12 +162,16 @@ impl Connection {
                             if ev_tx.send(ShellEvent::Output(out)).is_err() { break; }
                         }
                         Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
+                        Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
+                            signal = Some(format!("{signal_name:?}"));
+                        }
                         // It can't be asked to report: the plain shell then.
                         Some(ChannelMsg::Failure | ChannelMsg::Eof | ChannelMsg::Close) | None
                             if asked.as_ref().is_some_and(|a| !a.used) =>
                         {
                             asked = None;
                             exit = None;
+                            signal = None;
                             let _ = writer.close().await;
                             let Some(handle) = handle.upgrade() else { break };
                             let Ok(plain) = pty(&handle, &term, size).await else { break };
@@ -138,7 +196,12 @@ impl Connection {
                             size = (cols, rows);
                             let _ = writer.window_change(cols, rows, 0, 0).await;
                         }
-                        Some(ShellInput::Close) | None => { let _ = writer.eof().await; let _ = writer.close().await; break; }
+                        Some(ShellInput::Close) | None => {
+                            by_you = true;
+                            let _ = writer.eof().await;
+                            let _ = writer.close().await;
+                            break;
+                        }
                     },
                 }
             }
@@ -147,11 +210,76 @@ impl Connection {
             {
                 let _ = ev_tx.send(ShellEvent::Output(a.seen));
             }
-            let _ = ev_tx.send(ShellEvent::Exit(exit));
+            // The handler hears of a lost connection in the same moment
+            // the channel stops; a moment more lets it say so first.
+            let lost = || {
+                gone.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            };
+            let mut why = lost();
+            if why.is_none() && exit.is_none() && signal.is_none() && !by_you {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                why = lost();
+                if why.is_none() && handle.upgrade().is_none_or(|h| h.is_closed()) {
+                    why = Some(Lost::Network("the connection closed".into()));
+                }
+            }
+            let _ = ev_tx.send(ShellEvent::Ended(ending(exit, signal, why, by_you)));
         });
         Ok(Shell {
             input: in_tx,
             events: ev_rx,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ending, Lost, ending};
+
+    #[test]
+    fn each_way_a_shell_stops_has_its_own_ending() {
+        let lost = Some(Lost::NoAnswer);
+        assert_eq!(ending(Some(0), None, None, false), Ending::Exited(0));
+        // An exit status wins over a connection that went after it.
+        assert_eq!(
+            ending(Some(2), None, lost.clone(), false),
+            Ending::Exited(2)
+        );
+        assert_eq!(
+            ending(None, Some("TERM".into()), None, false),
+            Ending::Signal("TERM".into())
+        );
+        assert_eq!(
+            ending(None, None, lost.clone(), false),
+            Ending::Lost(Lost::NoAnswer)
+        );
+        assert_eq!(ending(None, None, None, false), Ending::ChannelClosed);
+        assert_eq!(ending(None, None, lost, true), Ending::ClosedByYou);
+    }
+
+    #[test]
+    fn only_a_lost_connection_reconnects() {
+        assert!(Ending::Lost(Lost::NoAnswer).reconnects());
+        for e in [
+            Ending::Exited(0),
+            Ending::Exited(1),
+            Ending::Signal("HUP".into()),
+            Ending::ChannelClosed,
+            Ending::ClosedByYou,
+        ] {
+            assert!(!e.reconnects(), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn endings_say_what_happened() {
+        assert_eq!(Ending::Exited(0).words(), "Session ended (exit code 0)");
+        assert_eq!(
+            Ending::Signal("TERM".into()).words(),
+            "Session ended (signal TERM)"
+        );
+        assert_eq!(Ending::ChannelClosed.words(), "Session ended");
     }
 }

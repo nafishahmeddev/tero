@@ -129,6 +129,13 @@ impl Terminal {
         self.place(id, line);
     }
 
+    /// Put a block under the last row before the cursor's: between what
+    /// was there and what comes next (a reconnect's divider).
+    pub fn place_before_cursor(&mut self, id: BlockId) {
+        let line = self.term.grid().cursor.point.line.0;
+        self.place(id, line - 1);
+    }
+
     /// Scroll to where block `id` is; `false`: it is gone.
     pub fn reveal(&mut self, id: BlockId) -> bool {
         let (ids, flow) = self.flow_with(|_| None);

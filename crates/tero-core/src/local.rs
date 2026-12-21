@@ -1,6 +1,6 @@
 //! A shell on this computer, in a PTY: the same [`Shell`] an SSH channel
 //! gives, so a local tab is drawn and driven like any session.
-use crate::shell::{Reports, Shell, ShellEvent, ShellInput};
+use crate::shell::{Ending, Reports, Shell, ShellEvent, ShellInput};
 use crate::start;
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{self, Options, Pty, Shell as Program};
@@ -75,6 +75,7 @@ fn run(
 
     tokio::spawn(async move {
         let mut buf = vec![0u8; CHUNK];
+        let mut by_you = false;
         let Hangup { io, pty } = &mut session;
         let Some(fd) = io.as_ref() else { return };
         loop {
@@ -101,13 +102,20 @@ fn run(
                     Some(ShellInput::Resize { cols, rows }) => {
                         pty.on_resize(size(clamp(cols), clamp(rows)));
                     }
-                    Some(ShellInput::Close) | None => break,
+                    Some(ShellInput::Close) | None => {
+                        by_you = true;
+                        break;
+                    }
                 },
             }
         }
         // Reaping waits on the process: off the async threads.
         let _ = tokio::task::spawn_blocking(move || drop(session)).await;
-        let _ = ev_tx.send(ShellEvent::Exit(None));
+        let _ = ev_tx.send(ShellEvent::Ended(if by_you {
+            Ending::ClosedByYou
+        } else {
+            Ending::ChannelClosed
+        }));
     });
     Ok(Shell {
         input: in_tx,
@@ -262,7 +270,7 @@ mod tests {
         shell.input.send(ShellInput::Close).unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(ev) = shell.events.recv().await {
-                if matches!(ev, ShellEvent::Exit(_)) {
+                if matches!(ev, ShellEvent::Ended(_)) {
                     return true;
                 }
             }
@@ -300,7 +308,7 @@ mod tests {
             .unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(ev) = shell.events.recv().await {
-                if matches!(ev, ShellEvent::Exit(_)) {
+                if matches!(ev, ShellEvent::Ended(_)) {
                     return true;
                 }
             }

@@ -421,6 +421,7 @@ impl App {
             editor::view(
                 form,
                 &self.safe,
+                self.settings.terminal.reconnect,
                 editor::LookContext {
                     below: &self.settings.terminal.look,
                     installed: &self.installed_fonts,

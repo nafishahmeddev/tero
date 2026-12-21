@@ -332,6 +332,9 @@ impl App {
         if let Some(link) = self.sftp_link.filter(|l| l.id == id) {
             return self.sftp_start(id, link.host);
         }
+        if self.sessions.iter().any(|s| s.id == id && s.is_away()) {
+            return self.try_now(id);
+        }
         if let Some(s) = self.session_mut(id) {
             s.restart();
             return self.start(id);
@@ -403,7 +406,7 @@ impl App {
         let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
             return Task::none();
         };
-        let (host, runs_tunnels) = (s.host, s.tunnels);
+        let (host, runs_tunnels, away) = (s.host, s.tunnels, s.is_away());
         let (cols, rows) = (s.terminal.columns(), s.terminal.lines());
         let reports = self.reports(host);
         let Some(host_id) = host else {
@@ -426,6 +429,10 @@ impl App {
                 reports,
             },
         );
+        // A try for a lost connection gives up after a while; a first
+        // connection waits as long as its questions do.
+        let limit = away.then_some(tero_core::reconnect::TRY_FOR);
+        let open = net::within(limit, open);
         Task::batch([
             Task::run(net::receiver_stream(step_rx), move |step| {
                 Message::Session(id, session::Message::Step(step))
@@ -490,15 +497,36 @@ impl App {
                 self.close_ask(other);
             }
         }
+        let away = self.sessions.iter().any(|s| s.id == id && s.is_away());
+        if away {
+            match &msg {
+                session::Message::Connected(Ok(_)) => self.came_back(id),
+                session::Message::Connected(Err(e)) => return self.try_failed(id, e),
+                _ => {}
+            }
+        }
+        let current = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.generation);
+        if let session::Message::Shell(n, ShellEvent::Ended(ending)) = &msg
+            && Some(*n) == current
+            && let Some(t) = self.on_ended(id, ending)
+        {
+            return t;
+        }
         match &msg {
             session::Message::Connected(Ok(_)) => self.log_connected(id),
-            session::Message::Connected(Err(ConnectError::Failed(e))) => {
+            session::Message::Connected(Err(
+                ConnectError::Failed(e) | ConnectError::Refused(e),
+            )) => {
                 self.log_end(id, Some(Outcome::Failed(e.clone())));
             }
             session::Message::Connected(Err(ConnectError::Cancelled)) => {
                 self.log_end(id, Some(Outcome::Cancelled));
             }
-            session::Message::Shell(ShellEvent::Exit(_)) => {
+            session::Message::Shell(n, ShellEvent::Ended(_)) if Some(*n) == current => {
                 self.log_end(id, None);
                 self.session_gone_ai(id);
             }
@@ -511,8 +539,10 @@ impl App {
         match &msg {
             session::Message::Connected(Ok(link)) => {
                 if let Some(rx) = link.take_events() {
+                    // The connection this one makes live, once applied.
+                    let n = current.unwrap_or_default() + 1;
                     task = Task::run(net::receiver_stream(rx), move |ev| {
-                        Message::Session(id, session::Message::Shell(ev))
+                        Message::Session(id, session::Message::Shell(n, ev))
                     });
                 }
                 task = Task::batch([task, self.session_up_ai()]);
@@ -535,7 +565,7 @@ impl App {
             }
             _ => {}
         }
-        if let session::Message::Connected(Err(ConnectError::Failed(_))) = &msg
+        if let session::Message::Connected(Err(ConnectError::Refused(_))) = &msg
             && let Some(host) = self
                 .sessions
                 .iter()

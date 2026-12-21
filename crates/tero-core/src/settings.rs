@@ -41,6 +41,13 @@ pub struct TerminalSettings {
     pub scrollback: usize,
     /// Copy a mouse selection to the clipboard as soon as it is made.
     pub copy_on_select: bool,
+    /// Try a lost connection again by itself, unless its host says not.
+    #[serde(default = "yes")]
+    pub reconnect: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl TerminalSettings {
@@ -53,6 +60,7 @@ impl Default for TerminalSettings {
             look: TerminalLook::default(),
             scrollback: 10_000,
             copy_on_select: false,
+            reconnect: true,
         }
     }
 }

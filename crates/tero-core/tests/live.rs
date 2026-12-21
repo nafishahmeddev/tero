@@ -89,7 +89,7 @@ async fn interactive_shell() {
     while let Some(ev) = sh.events.recv().await {
         match ev {
             ShellEvent::Output(d) => all.extend(d),
-            ShellEvent::Exit(_) => break,
+            ShellEvent::Ended(_) => break,
         }
     }
     let s = String::from_utf8_lossy(&all);

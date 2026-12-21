@@ -1360,7 +1360,7 @@ impl Fixture {
     fn prints(&mut self, s: SessionId, text: &str) {
         self.send(vec![Message::Session(
             s,
-            crate::session::Message::Shell(tero_core::shell::ShellEvent::Output(text.into())),
+            crate::session::Message::Shell(0, tero_core::shell::ShellEvent::Output(text.into())),
         )]);
     }
 
@@ -2091,7 +2091,10 @@ fn a_session_that_ends_stops_its_answer() {
     f.ask(s, "disk space");
     f.send(vec![Message::Session(
         s,
-        crate::session::Message::Shell(tero_core::shell::ShellEvent::Exit(Some(0))),
+        crate::session::Message::Shell(
+            0,
+            tero_core::shell::ShellEvent::Ended(tero_core::shell::Ending::Exited(0)),
+        ),
     )]);
     assert!(!f.talk(s).working() && !f.talk(s).asking());
     assert_eq!(f.app.safe.ai_requests.len(), 1);
@@ -2326,5 +2329,112 @@ fn a_terminals_menu_opens_at_the_pointer_inside_the_window() {
         assert!(menu.x + menu.width <= WINDOW.width && menu.y + menu.height <= WINDOW.height);
         assert!((menu.x - at.x).abs() <= tokens::layout::MENU_WIDTH);
         f.app.menu = None;
+    }
+}
+
+mod reconnecting {
+    use super::*;
+    use crate::app::AwayMessage;
+    use crate::session::{Message as SessionMessage, Phase, Status};
+    use tero_core::Lost;
+    use tero_core::reconnect::Stop;
+    use tero_core::shell::{Ending, ShellEvent};
+
+    /// A live session on a saved host that has signed in once.
+    fn signed_in(name: &str, reconnect: Option<bool>) -> (Fixture, SessionId) {
+        let mut f = fixture(name);
+        let mut host = tero_core::Host::new("web", "10.0.0.1", "deploy");
+        host.reconnect = reconnect;
+        let id = host.id;
+        f.app.safe.hosts.push(host);
+        let s = live_on(&mut f, id);
+        if let Some(x) = f.app.session_mut(s) {
+            x.signed_in = true;
+        }
+        (f, s)
+    }
+
+    fn ends(f: &mut Fixture, s: SessionId, generation: u32, how: Ending) {
+        f.send(vec![Message::Session(
+            s,
+            SessionMessage::Shell(generation, ShellEvent::Ended(how)),
+        )]);
+    }
+
+    fn status(f: &Fixture, s: SessionId) -> &Status {
+        &f.app
+            .sessions
+            .iter()
+            .find(|x| x.id == s)
+            .expect("session")
+            .status
+    }
+
+    #[test]
+    fn a_lost_connection_waits_its_turn_keeps_its_terminal_and_stops_when_told() {
+        let (mut f, s) = signed_in("reconnect-lost", None);
+        f.prints(s, "build finished\r\n");
+        ends(&mut f, s, 0, Ending::Lost(Lost::NoAnswer));
+        assert!(
+            matches!(status(&f, s), Status::Away(a) if matches!(a.now, Phase::Waiting(_))),
+            "{:?}",
+            status(&f, s)
+        );
+        let x = f.app.sessions.iter().find(|x| x.id == s).expect("session");
+        assert!(x.terminal.screen_text().contains("build finished"));
+        assert!(!x.takes_keys(), "a terminal that is away takes no typing");
+        f.send(vec![Message::Away(AwayMessage::Stop(s))]);
+        assert!(matches!(
+            status(&f, s),
+            Status::Away(a) if a.now == Phase::Stopped(Stop::ByYou)
+        ));
+    }
+
+    #[test]
+    fn only_a_lost_connection_of_a_host_that_allows_it_is_tried_again() {
+        let (mut f, s) = signed_in("reconnect-exit", None);
+        ends(&mut f, s, 0, Ending::Exited(0));
+        assert_eq!(status(&f, s), &Status::Closed(Ending::Exited(0)));
+
+        let (mut f, s) = signed_in("reconnect-off", Some(false));
+        ends(&mut f, s, 0, Ending::Lost(Lost::NoAnswer));
+        assert!(matches!(status(&f, s), Status::Closed(_)));
+
+        let (mut f, s) = signed_in("reconnect-setting-off", None);
+        f.app.settings.terminal.reconnect = false;
+        ends(&mut f, s, 0, Ending::Lost(Lost::NoAnswer));
+        assert!(matches!(status(&f, s), Status::Closed(_)));
+
+        // A host's own "on" wins over Settings' "off".
+        let (mut f, s) = signed_in("reconnect-host-on", Some(true));
+        f.app.settings.terminal.reconnect = false;
+        ends(&mut f, s, 0, Ending::Lost(Lost::NoAnswer));
+        assert!(matches!(status(&f, s), Status::Away(_)));
+    }
+
+    #[test]
+    fn a_session_that_never_signed_in_is_not_tried_again() {
+        let (mut f, s) = signed_in("reconnect-first", None);
+        if let Some(x) = f.app.session_mut(s) {
+            x.signed_in = false;
+        }
+        ends(&mut f, s, 0, Ending::Lost(Lost::NoAnswer));
+        assert!(matches!(status(&f, s), Status::Closed(_)));
+    }
+
+    #[test]
+    fn an_old_connection_is_not_heard_once_a_new_one_is_live() {
+        let (mut f, s) = signed_in("reconnect-old", None);
+        if let Some(x) = f.app.session_mut(s) {
+            x.generation = 2;
+        }
+        f.send(vec![Message::Session(
+            s,
+            SessionMessage::Shell(1, ShellEvent::Output(b"stale output".to_vec())),
+        )]);
+        ends(&mut f, s, 1, Ending::Lost(Lost::NoAnswer));
+        assert_eq!(status(&f, s), &Status::Connected);
+        let x = f.app.sessions.iter().find(|x| x.id == s).expect("session");
+        assert!(!x.terminal.screen_text().contains("stale output"));
     }
 }

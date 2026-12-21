@@ -44,6 +44,10 @@ pub struct Host {
     /// Its shell is started plainly, not asked to say how commands end.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plain_shell: bool,
+    /// Whether a lost connection is tried again by itself (`None`: as in
+    /// Settings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect: Option<bool>,
 }
 
 /// The group whose hosts ask before every run unless told otherwise.
@@ -84,7 +88,14 @@ impl Host {
             ai: AiPolicy::Allow,
             ai_asks: None,
             plain_shell: false,
+            reconnect: None,
         }
+    }
+
+    /// Whether a lost connection to it is tried again by itself, given
+    /// Settings' default.
+    pub fn reconnects(&self, by_default: bool) -> bool {
+        self.reconnect.unwrap_or(by_default)
     }
 
     /// Whether a suggested command asks before it runs here, even one

@@ -108,10 +108,65 @@ pub struct Handler {
     port: u16,
     verifier: Arc<dyn HostKeyVerifier>,
     remote_forwards: RemoteForwards,
+    gone: Gone,
+}
+
+/// Why a connection ended, once it has: set by the handler as russh
+/// reports it, read by the shell when its channel stops.
+pub(crate) type Gone = Arc<Mutex<Option<Lost>>>;
+
+/// How a connection was lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lost {
+    /// Keepalives went unanswered.
+    NoAnswer,
+    /// The computer woke from sleep and the server didn't answer.
+    Slept,
+    /// The server said it was closing the connection, with its words.
+    ServerClosed(String),
+    /// The network failed under it, with the error's words.
+    Network(String),
+}
+
+impl Lost {
+    /// For the connection log and the session's facts: "no answer to
+    /// keepalive".
+    pub fn words(&self) -> String {
+        match self {
+            Lost::NoAnswer => "no answer to keepalive".into(),
+            Lost::Slept => "no answer after sleep".into(),
+            Lost::ServerClosed(m) if m.trim().is_empty() => "the server disconnected".into(),
+            Lost::ServerClosed(m) => format!("the server disconnected: {}", m.trim()),
+            Lost::Network(_) => "network error".into(),
+        }
+    }
+
+    fn from_error(e: &anyhow::Error) -> Self {
+        match e.downcast_ref::<russh::Error>() {
+            Some(russh::Error::KeepaliveTimeout | russh::Error::InactivityTimeout) => {
+                Lost::NoAnswer
+            }
+            _ => Lost::Network(format!("{e:#}")),
+        }
+    }
 }
 
 impl client::Handler for Handler {
     type Error = anyhow::Error;
+
+    async fn disconnected(&mut self, reason: client::DisconnectReason<Self::Error>) -> Result<()> {
+        let (lost, result) = match reason {
+            client::DisconnectReason::ReceivedDisconnect(info) => {
+                (Lost::ServerClosed(info.message), Ok(()))
+            }
+            client::DisconnectReason::Error(e) => (Lost::from_error(&e), Err(e)),
+        };
+        self.gone
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(lost);
+        result
+    }
 
     async fn check_server_key(&mut self, server_key: &PublicKeyOrCertificate) -> Result<bool> {
         let key: PublicKey = match server_key {
@@ -188,6 +243,7 @@ pub struct Connection {
     pub host: Host,
     pub(crate) handle: Arc<Handle<Handler>>,
     pub(crate) remote_forwards: RemoteForwards,
+    pub(crate) gone: Gone,
     /// Earlier hops kept alive for as long as this connection lives.
     _hops: Vec<Handle<Handler>>,
 }
@@ -210,6 +266,33 @@ impl Connection {
             }
         }
         Ok((code, out))
+    }
+
+    /// Whether the server still answers within `within`: a channel is
+    /// opened, which needs its reply, and closed at once. The wake check:
+    /// a path that died while the computer slept says nothing until
+    /// keepalives give up, minutes later.
+    pub async fn probe(&self, within: Duration) -> bool {
+        match tokio::time::timeout(within, self.handle.channel_open_session()).await {
+            Ok(Ok(ch)) => {
+                let _ = ch.close().await;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Mark the connection lost after sleep (the wake check failed) and
+    /// close it, so its shell ends as [`Lost::Slept`].
+    pub async fn give_up(&self) {
+        self.gone
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(Lost::Slept);
+        let _ = self
+            .handle
+            .disconnect(russh::Disconnect::ByApplication, "no answer", "en")
+            .await;
     }
 
     pub async fn disconnect(&self) -> Result<()> {
@@ -236,16 +319,18 @@ async fn handshake<S>(
     secrets: &Secrets,
     verifier: Arc<dyn HostKeyVerifier>,
     report: &Report<'_>,
-) -> Result<(Handle<Handler>, RemoteForwards)>
+) -> Result<(Handle<Handler>, RemoteForwards, Gone)>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let rf: RemoteForwards = Default::default();
+    let gone: Gone = Default::default();
     let handler = Handler {
         host: host.hostname.clone(),
         port: host.port,
         verifier: verifier.clone(),
         remote_forwards: rf.clone(),
+        gone: gone.clone(),
     };
     report(Stage::Verify {
         host: host.label.clone(),
@@ -263,7 +348,7 @@ where
         },
     });
     authenticate(&mut handle, host, safe, secrets, verifier.as_ref()).await?;
-    Ok((handle, rf))
+    Ok((handle, rf, gone))
 }
 
 async fn authenticate(
@@ -514,7 +599,7 @@ pub async fn connect_reporting(
             host: h.label.clone(),
             via: i.checked_sub(1).map(|p| chain[p].label.clone()),
         });
-        let (handle, rf) = if i == 0 {
+        let (handle, rf, gone) = if i == 0 {
             let tcp = tokio::net::TcpStream::connect((h.hostname.as_str(), h.port))
                 .await
                 .with_context(|| format!("connecting to {}:{}", h.hostname, h.port))?;
@@ -528,16 +613,37 @@ pub async fn connect_reporting(
             handshake(ch.into_stream(), h, safe, secrets, verifier.clone(), report).await?
         };
         if i + 1 == chain.len() {
-            last = Some((h.clone(), handle, rf));
+            last = Some((h.clone(), handle, rf, gone));
         } else {
             hops.push(handle);
         }
     }
-    let (host, handle, remote_forwards) = last.ok_or_else(|| anyhow!("empty chain"))?;
+    let (host, handle, remote_forwards, gone) = last.ok_or_else(|| anyhow!("empty chain"))?;
     Ok(Connection {
         host,
         handle: Arc::new(handle),
         remote_forwards,
+        gone,
         _hops: hops,
     })
+}
+
+#[cfg(test)]
+mod lost_tests {
+    use super::Lost;
+
+    #[test]
+    fn each_way_a_connection_is_lost_has_its_words() {
+        assert_eq!(Lost::NoAnswer.words(), "no answer to keepalive");
+        assert_eq!(Lost::Slept.words(), "no answer after sleep");
+        assert_eq!(Lost::Network("os error 54".into()).words(), "network error");
+        assert_eq!(
+            Lost::ServerClosed(" ".into()).words(),
+            "the server disconnected"
+        );
+        assert_eq!(
+            Lost::ServerClosed("going down for reboot".into()).words(),
+            "the server disconnected: going down for reboot"
+        );
+    }
 }

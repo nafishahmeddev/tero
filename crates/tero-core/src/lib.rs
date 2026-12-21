@@ -17,6 +17,7 @@ pub mod local;
 pub mod model;
 pub mod os;
 pub mod password;
+pub mod reconnect;
 pub mod safe;
 pub mod settings;
 pub mod sftp;
@@ -27,8 +28,8 @@ mod start;
 pub mod tunnel;
 
 pub use client::{
-    Challenge, ChallengePrompt, Connection, HostKeyDecision, HostKeyVerifier, SignInMethod, Stage,
-    TofuVerifier, connect, connect_reporting,
+    Challenge, ChallengePrompt, Connection, HostKeyDecision, HostKeyVerifier, Lost, SignInMethod,
+    Stage, TofuVerifier, connect, connect_reporting,
 };
 pub use model::*;
 /// Server public key type used by [`HostKeyVerifier`].

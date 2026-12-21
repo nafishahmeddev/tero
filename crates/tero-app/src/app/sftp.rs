@@ -118,11 +118,17 @@ impl App {
                 self.sftp_cancelled();
                 Task::none()
             }
-            Err(ConnectError::Failed(e)) => {
+            Err(ConnectError::Refused(e)) => {
                 if let Some(b) = &mut self.sftp {
                     b.connect_failed(e);
                 }
                 self.sign_in_failed(id, link.host)
+            }
+            Err(ConnectError::Failed(e)) => {
+                if let Some(b) = &mut self.sftp {
+                    b.connect_failed(e);
+                }
+                Task::none()
             }
         }
     }

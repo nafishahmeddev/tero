@@ -49,6 +49,7 @@ impl App {
             // Sessions
             Message::Session(id, msg) => return self.on_session(id, msg),
             Message::Reconnect(id) => return self.reconnect(id),
+            Message::Away(msg) => return self.on_away(msg),
             Message::Sftp(msg) => return self.on_sftp(msg),
             Message::SftpConnected(id, r) => return self.on_sftp_connected(id, r),
             Message::OpenSftp(id) => return self.sftp_from_session(id),

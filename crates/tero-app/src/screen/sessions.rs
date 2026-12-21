@@ -1,18 +1,20 @@
 //! Session tabs: each tab is a workspace of one or more split panes.
 use super::connecting;
+use crate::app::AwayMessage;
 use crate::app::{AiMessage, LOCAL_LABEL, MenuFor, Message, SplitTo};
 use crate::assist::{self, Use};
 use crate::keymap::{self, Action, Platform};
 use crate::look;
 use crate::net::Transport;
 use crate::screen::{appearance, settings};
-use crate::session::{self, Find, Session, SessionId, Status};
+use crate::session::{self, Find, Phase, Session, SessionId, Status};
 use crate::workspace::{Dragged, DropAt, TabId, Tabs, Workspace};
 use iced::keyboard::{Key, key::Named};
 use iced::widget::pane_grid::{self, PaneGrid};
 use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, rule, space};
 use iced::{Length, alignment};
+use std::time::Instant;
 use tero_core::Safe;
 use tero_core::appearance::LookOverride;
 use tero_core::safe::Lookup;
@@ -20,11 +22,12 @@ use tero_core::settings::Settings;
 use tero_term::TerminalView;
 use tero_ui::components::{
     ANEW_KEYS, Button, ChallengeCard, ChromeTab, FindBar, Hop, HostKeyCard, ListRow, MenuEntry,
-    MenuItem, PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop, TileSize,
-    button_row, centered_scroll, challenge_card, chrome_toggle, chrome_unavailable, code_block,
-    empty_state, field_row, field_rows, form_card, host_key_card, pane_frame, pane_header,
-    pane_switcher, panel_disclosure, panel_section, panel_title, rail_color, route, scroll,
-    search_field, secret_card, side_panel, status, steps, tile, tip, typography,
+    MenuItem, PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop, TextField,
+    TileSize, button_row, centered_scroll, challenge_card, check, chrome_toggle,
+    chrome_unavailable, code_block, empty_state, field_row, field_rows, form_card, host_key_card,
+    pane_frame, pane_header, pane_switcher, panel_disclosure, panel_section, panel_title,
+    quiet_tile, rail_color, route, route_line, scroll, search_field, secret_card, session_bar,
+    session_divider, side_panel, status, steps, tile, tip, typography,
 };
 use tero_ui::drag::{self, Zone, Zones};
 use tero_ui::style::{button::Class as Btn, container::Class as Box_, text::Class as TextClass};
@@ -443,7 +446,7 @@ fn pane_body<'a>(
     let safe = cx.safe;
     let id = s.id;
     match &s.status {
-        Status::Connected | Status::Closed(_) => {
+        Status::Connected | Status::Closed(_) | Status::Away(_) => {
             let mut shown = look::for_host(cx.settings, s.host.and_then(|h| safe.host(h)));
             shown.font_size = session::zoomed(shown.font_size, s.zoom);
             let look = look::style(&shown, cx.theme);
@@ -453,9 +456,19 @@ fn pane_body<'a>(
             // What stands between its lines is the terminal's own.
             let theme = cx.theme.in_terminal(&look.colors);
             let ai = super::ai::shown(s, cx, &theme, look);
+            let dividers = s
+                .dividers
+                .iter()
+                .filter(|(b, _)| s.terminal.has_block(*b))
+                .map(|(b, words)| {
+                    let line = container(session_divider(words.as_str()))
+                        .padding([tokens::space::SM, tokens::space::LG]);
+                    (*b, line.into())
+                });
             let between = ai
                 .blocks
                 .into_iter()
+                .chain(dividers)
                 .map(|(b, e)| (b, tero_ui::wear(theme.clone(), e)));
             let view = TerminalView::new(
                 &s.terminal,
@@ -493,27 +506,153 @@ fn pane_body<'a>(
                     on_focus: find(Find::Typing(true)),
                 });
             }
-            col = col.push(pane_frame(view, framed));
-            if let Status::Closed(code) = s.status {
-                col = col.push(
-                    row![
-                        typography::small(match code {
-                            Some(c) => format!("Session ended (exit code {c})"),
-                            None => "Session ended".to_string(),
-                        }),
-                        space::horizontal(),
-                        Button::secondary("Reconnect")
-                            .size(Size::Sm)
-                            .icon(Icon::Connect)
-                            .on_press(Message::Reconnect(id)),
-                    ]
-                    .align_y(alignment::Vertical::Center),
-                );
-            }
+            let asked = cx.asking.filter(|a| a.session == id);
+            // A question a try waits on, other than a password (which the
+            // foot asks), stands over the terminal.
+            let over = asked
+                .filter(|a| !matches!(a.question, Question::Secret { .. }))
+                .filter(|_| s.is_away())
+                .map(|a| {
+                    container(question(a.question))
+                        .padding(tokens::space::MD)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(alignment::Horizontal::Right)
+                        .align_y(alignment::Vertical::Bottom)
+                });
+            let term: Element<'a, Message> = match over {
+                Some(o) => iced::widget::stack![view, o].into(),
+                None => view.into(),
+            };
+            let body: Element<'a, Message> = match foot(s, cx, asked) {
+                Some(f) => column![container(term).height(Length::Fill), f].into(),
+                None => term,
+            };
+            col = col.push(pane_frame(body, framed));
             col.into()
         }
         Status::Connecting | Status::NeedsInput => connect_view(s, cx, framed, None),
         Status::Failed(err) => connect_view(s, cx, framed, Some(err)),
+    }
+}
+
+/// The way to `s`'s server, small, each hop as `hops` says (this
+/// computer first).
+fn way_line<'a>(s: &Session, cx: Context<'_>, hops: Vec<Hop>) -> Element<'a, Message> {
+    let chain = s
+        .host
+        .and_then(|h| cx.safe.chain(h).ok())
+        .unwrap_or_default();
+    let mut stops = vec![Stop {
+        glyph: Icon::ThisComputer.into(),
+        tone: Tone::Accent,
+        label: "This computer".to_owned(),
+        hop: hops.first().copied().unwrap_or(Hop::Reached),
+    }];
+    for (h, hop) in chain.iter().zip(hops.into_iter().skip(1)) {
+        stops.push(Stop {
+            glyph: super::host_glyph(h),
+            tone: super::host_tone(h),
+            label: h.label.clone(),
+            hop,
+        });
+    }
+    route_line(stops)
+}
+
+/// The foot of a pane that isn't live: the way to the server, where it
+/// broke, what is happening and what can be done. `None` while live.
+fn foot<'a>(
+    s: &'a Session,
+    cx: Context<'a>,
+    asked: Option<Asking<'a>>,
+) -> Option<Element<'a, Message>> {
+    let id = s.id;
+    let btn = |b: Button<'a, Message>, m: Message| -> Element<'a, Message> {
+        b.size(Size::Md).on_press(m).into()
+    };
+    let stop = || btn(Button::ghost("Stop"), Message::Away(AwayMessage::Stop(id)));
+    let reconnect = || {
+        btn(
+            Button::secondary("Reconnect").icon(Icon::Connect),
+            Message::Reconnect(id),
+        )
+    };
+    match &s.status {
+        Status::Away(away) => {
+            let chain_len = s
+                .host
+                .and_then(|h| cx.safe.chain(h).ok())
+                .map_or(0, |c| c.len());
+            let seen: Vec<_> = s.steps.iter().map(|(step, _)| step.clone()).collect();
+            let plan = s
+                .host
+                .and_then(|h| cx.safe.chain(h).ok())
+                .map(|c| connecting::plan(&c))
+                .unwrap_or_default();
+            let now = connecting::current(&plan, &seen);
+            let lead = way_line(s, cx, connecting::away_hops(chain_len, now, away));
+            let host = s.label.as_str();
+            let (words, field, actions) = match away.now {
+                Phase::Waiting(_) if away.retry.local => {
+                    (away.words(host, Instant::now()), None, vec![stop()])
+                }
+                Phase::Waiting(_) => (
+                    away.words(host, Instant::now()),
+                    None,
+                    vec![
+                        btn(
+                            Button::secondary("Reconnect now"),
+                            Message::Away(AwayMessage::Now(id)),
+                        ),
+                        stop(),
+                    ],
+                ),
+                Phase::Trying => (away.words(host, Instant::now()), None, vec![stop()]),
+                Phase::AskingYou => match asked.map(|a| a.question) {
+                    Some(Question::Secret {
+                        what,
+                        value,
+                        remember,
+                        ..
+                    }) => (
+                        format!("Enter the {} to reconnect.", what.to_lowercase()),
+                        Some(
+                            row![
+                                TextField::new(what, value)
+                                    .secure(true)
+                                    .on_input(Message::SecretInput)
+                                    .on_submit(Message::SecretSubmit),
+                                check("Remember", remember, Message::SecretRemember),
+                            ]
+                            .spacing(tokens::space::MD)
+                            .align_y(alignment::Vertical::Center)
+                            .into(),
+                        ),
+                        vec![
+                            btn(Button::primary("Reconnect"), Message::SecretSubmit),
+                            stop(),
+                        ],
+                    ),
+                    _ => (away.words(host, Instant::now()), None, vec![stop()]),
+                },
+                Phase::Stopped(_) => (away.words(host, Instant::now()), None, vec![reconnect()]),
+            };
+            Some(session_bar(lead, words, field, actions))
+        }
+        Status::Closed(ending) => {
+            let glyph = match s.host.and_then(|h| cx.safe.host(h)) {
+                Some(h) => super::host_glyph(h),
+                None => Icon::ThisComputer.into(),
+            };
+            Some(session_bar(
+                quiet_tile(glyph, TileSize::Xs),
+                ending.words(),
+                None,
+                vec![reconnect()],
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -1076,8 +1215,13 @@ fn session_facts<'a>(s: &'a Session) -> Element<'a, Message> {
         Status::NeedsInput => ("Waiting for input", Tone::Warning),
         Status::Failed(_) => ("Failed", Tone::Danger),
         Status::Closed(_) => ("Closed", Tone::Neutral),
+        Status::Away(a) if matches!(a.now, Phase::Stopped(_)) => ("Connection lost", Tone::Danger),
+        Status::Away(_) => ("Reconnecting", Tone::Warning),
     };
     let mut facts = vec![field_row("State", status(label, tone))];
+    if let Status::Away(a) = &s.status {
+        facts.push(field_row("Lost", typography::small(a.lost.words())));
+    }
     if let Some(t) = &s.title {
         facts.push(field_row(
             "Title",

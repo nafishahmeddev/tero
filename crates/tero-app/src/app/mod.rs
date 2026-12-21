@@ -16,6 +16,7 @@ mod library;
 mod log_book;
 mod onboarding;
 mod prompts;
+mod reconnect;
 mod safes;
 pub use safes::{SafeForm, SafeMessage, SafeState};
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub use ai::{
     KeyState as AiKey, Message as AiMessage, OnAnswer, OnQuestion, Target as AiTarget,
     Test as AiTest, target as ai_target,
 };
+pub use reconnect::AwayMessage;
 pub use workspaces::{Rename, WorkspaceMessage};
 
 use crate::look::{self, LookEdit};
@@ -133,6 +135,8 @@ pub enum Message {
     FocusOnPane(TabId, pane_grid::Pane),
     Workspace(WorkspaceMessage),
     Reconnect(SessionId),
+    /// Tries for a lost connection.
+    Away(reconnect::AwayMessage),
     Sftp(crate::screen::files::Message),
     SftpConnected(
         SessionId,
@@ -258,6 +262,8 @@ pub struct App {
     from_keychain: HashMap<SessionId, HashSet<SecretKind>>,
     toasts: Vec<Toast>,
     next_id: u64,
+    /// The wall clock at the last tick of the sleep watch.
+    last_tick: Option<std::time::SystemTime>,
     shooter: Option<shot::Shooter>,
     /// The screenshot script waits for the first safe to open.
     shot_started: bool,
@@ -345,6 +351,7 @@ impl App {
             from_keychain: HashMap::new(),
             toasts: Vec::new(),
             next_id: 1,
+            last_tick: None,
             shooter: shot::Shooter::from_args(),
             shot_started: false,
             onboarding: None,
@@ -529,6 +536,9 @@ impl App {
             && self.active_session().is_some_and(Session::is_live);
         if !self.toasts.is_empty() || live_clock {
             subs.push(time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+        }
+        if let Some(every) = self.away_clock() {
+            subs.push(time::every(every).map(|_| Message::Away(reconnect::AwayMessage::Tick)));
         }
         if self.ai_moves() {
             subs.push(

@@ -8,7 +8,7 @@ use super::listing::{self, Listing, Page};
 use iced::Point;
 use iced::widget::column;
 use tero_core::Safe;
-use tero_core::history::{Entry, History, Outcome};
+use tero_core::history::{Entry, Event, History, Outcome};
 use tero_core::safe::shelf::Shelf;
 use tero_ui::components::library::{self, Item, ViewMode};
 use tero_ui::components::{
@@ -173,11 +173,24 @@ fn subtitle(e: &Entry, tz: &TimeZone) -> String {
     let how = match (&e.outcome, e.duration()) {
         (Outcome::Connecting, _) => "Connecting".to_owned(),
         (Outcome::Connected, None) => "Open now".to_owned(),
+        (Outcome::Connected, Some(d)) if e.ended_dropped() => {
+            format!("Dropped after {}", format::span(d))
+        }
         (Outcome::Connected, Some(d)) => format::span(d),
         (Outcome::Failed(why), _) => format!("Failed: {why}"),
         (Outcome::Cancelled, _) => "Cancelled".to_owned(),
     };
     format!("{}@{} · {at} · {how}", e.user, e.address)
+}
+
+/// Each drop and return: "Dropped · 21:38 · no answer to keepalive",
+/// "Reconnected · 21:40".
+fn event_words(event: &Event, tz: &TimeZone) -> String {
+    let at = format::clock(event.at(), tz);
+    match event {
+        Event::Dropped { why, .. } => format!("Dropped · {at} · {why}"),
+        Event::Reconnected { .. } => format!("Reconnected · {at}"),
+    }
 }
 
 fn presence(e: &Entry) -> Presence {
@@ -324,11 +337,14 @@ pub fn pane<'a>(
     let how = match (&e.outcome, e.duration()) {
         (Outcome::Connecting, _) => "Connecting".to_owned(),
         (Outcome::Connected, None) => "Open now".to_owned(),
+        (Outcome::Connected, Some(d)) if e.ended_dropped() => {
+            format!("Dropped after {}", format::span(d))
+        }
         (Outcome::Connected, Some(d)) => format!("Closed after {}", format::span(d)),
         (Outcome::Failed(why), _) => format!("Failed: {why}"),
         (Outcome::Cancelled, _) => "Cancelled".to_owned(),
     };
-    let facts = field_rows([
+    let mut rows = vec![
         field_row("Host", typography::small(e.label.clone())),
         field_row("Signed in as", typography::small(e.user.clone())),
         field_row("Address", typography::small(e.address.clone())),
@@ -341,7 +357,18 @@ pub fn pane<'a>(
             )),
         ),
         field_row("How it went", typography::small(how)),
-    ]);
+    ];
+    if !e.events.is_empty() {
+        let events = e
+            .events
+            .iter()
+            .map(|ev| typography::small(event_words(ev, tz)).into());
+        rows.push(field_row(
+            "On the way",
+            column(events).spacing(tokens::space::HAIRLINE),
+        ));
+    }
+    let facts = field_rows(rows);
     let marked = e.bookmark.is_some();
     let note_changed = e.bookmark.as_deref().unwrap_or_default() != state.note.trim();
     let actions = if marked {
@@ -443,6 +470,34 @@ mod tests {
         assert_eq!(presence(&h.entries[0]), Presence::Working);
         assert_eq!(presence(&h.entries[1]), Presence::Failed);
         assert_eq!(presence(&h.entries[2]), Presence::Idle);
+    }
+
+    #[test]
+    fn drops_are_told_with_their_time_and_reason() {
+        let mut h = History::default();
+        let web = Host::new("web", "10.0.4.12", "deploy");
+        let e = h.start(&web, None, 1_797_519_600);
+        h.connected(e);
+        h.dropped(e, 1_797_519_600 + 600, "no answer to keepalive".into());
+        h.end(e, 1_797_519_600 + 7_440, None);
+        let tz = TimeZone::UTC;
+        assert_eq!(
+            subtitle(&h.entries[0], &tz),
+            "deploy@10.0.4.12 · 15:00 · Dropped after 2 h 4 min"
+        );
+        assert_eq!(
+            event_words(&h.entries[0].events[0], &tz),
+            "Dropped · 15:10 · no answer to keepalive"
+        );
+        assert_eq!(
+            event_words(
+                &Event::Reconnected {
+                    at: 1_797_519_600 + 720
+                },
+                &tz
+            ),
+            "Reconnected · 15:12"
+        );
     }
 
     #[test]

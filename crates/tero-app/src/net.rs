@@ -222,6 +222,8 @@ pub enum ConnectError {
     NeedPassphrase(Uuid),
     /// The user cancelled a question the server asked.
     Cancelled,
+    /// The server refused the sign-in: the saved secret is wrong.
+    Refused(String),
     Failed(String),
 }
 
@@ -231,7 +233,7 @@ impl fmt::Display for ConnectError {
             ConnectError::NeedPassword(_) => f.write_str("password required"),
             ConnectError::NeedPassphrase(_) => f.write_str("key passphrase required"),
             ConnectError::Cancelled => f.write_str("Cancelled"),
-            ConnectError::Failed(m) => f.write_str(m),
+            ConnectError::Refused(m) | ConnectError::Failed(m) => f.write_str(m),
         }
     }
 }
@@ -241,6 +243,7 @@ fn classify(e: anyhow::Error) -> ConnectError {
         Some(AuthError::NeedPassword(id)) => ConnectError::NeedPassword(*id),
         Some(AuthError::NeedPassphrase(id)) => ConnectError::NeedPassphrase(*id),
         Some(AuthError::Cancelled(_)) => ConnectError::Cancelled,
+        Some(AuthError::Rejected { .. }) => ConnectError::Refused(format!("{e:#}")),
         _ => ConnectError::Failed(format!("{e:#}")),
     }
 }
@@ -376,6 +379,19 @@ async fn detect_os(conn: &Connection) -> Option<Os> {
         return None;
     }
     Os::detect(&String::from_utf8_lossy(&out))
+}
+
+/// `open`, given up after `limit` when there is one.
+pub async fn within<T>(
+    limit: Option<std::time::Duration>,
+    open: impl std::future::Future<Output = Result<T, ConnectError>>,
+) -> Result<T, ConnectError> {
+    match limit {
+        Some(l) => tokio::time::timeout(l, open)
+            .await
+            .unwrap_or_else(|_| Err(ConnectError::Failed("The try timed out.".into()))),
+        None => open.await,
+    }
 }
 
 /// Turn a channel receiver into a stream for `Task::run`.

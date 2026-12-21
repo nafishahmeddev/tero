@@ -155,6 +155,8 @@ impl App {
             Some(Prompt::Secret { session, .. }) => {
                 if self.is_sftp_link(session) {
                     self.sftp_cancelled();
+                } else if self.sessions.iter().any(|s| s.id == session && s.is_away()) {
+                    let _ = self.stop_trying(session, tero_core::reconnect::Stop::ByYou);
                 } else if let Some(s) = self.session_mut(session) {
                     s.status = Status::Failed("Cancelled".into());
                 }

@@ -56,6 +56,8 @@ pub struct Form {
     /// See [`Host::ai_asks`].
     pub ai_asks: Option<bool>,
     pub plain_shell: bool,
+    /// See [`Host::reconnect`].
+    pub reconnect: Option<bool>,
     pub id: Option<Uuid>,
     pub label: String,
     pub hostname: String,
@@ -95,6 +97,11 @@ pub enum Message {
     AsksBeforeRun(bool),
     /// Whether its shell is asked to report its commands.
     ShellReports(bool),
+    /// Whether a lost connection is tried again, and what Settings says.
+    Reconnect {
+        on: bool,
+        by_default: bool,
+    },
     /// Save a new host; `connect` opens a session to it too.
     Create {
         connect: bool,
@@ -135,6 +142,7 @@ impl Form {
             ai: AiPolicy::Allow,
             ai_asks: None,
             plain_shell: false,
+            reconnect: None,
             id: None,
             label: String::new(),
             hostname: String::new(),
@@ -176,6 +184,7 @@ impl Form {
             ai: h.ai,
             ai_asks: h.ai_asks,
             plain_shell: h.plain_shell,
+            reconnect: h.reconnect,
         }
     }
 
@@ -226,6 +235,7 @@ impl Form {
         host.ai = self.ai;
         host.ai_asks = self.ai_asks;
         host.plain_shell = self.plain_shell;
+        host.reconnect = self.reconnect;
         Ok(host)
     }
 }
@@ -275,6 +285,9 @@ pub fn update(form: &mut Form, msg: Message) -> Action {
             form.ai_asks = (on != asks_in(Some(&form.group))).then_some(on);
         }
         Message::ShellReports(on) => form.plain_shell = !on,
+        // As Settings says is not a choice of its own: it follows when
+        // Settings change.
+        Message::Reconnect { on, by_default } => form.reconnect = (on != by_default).then_some(on),
         Message::Look(edit) => edit.apply_to(&mut form.appearance),
         Message::Close => return Action::Close,
         Message::Menu(at) => {
@@ -328,7 +341,13 @@ pub struct LookContext<'a> {
     pub theme: &'a Theme,
 }
 
-pub fn view<'a>(form: &'a Form, safe: &'a Safe, lx: LookContext<'a>) -> Element<'a, Message> {
+/// `reconnects`: whether Settings has lost connections tried again.
+pub fn view<'a>(
+    form: &'a Form,
+    safe: &'a Safe,
+    reconnects: bool,
+    lx: LookContext<'a>,
+) -> Element<'a, Message> {
     let pages = segmented(
         &[
             (Page::Connection, "Connection"),
@@ -338,7 +357,7 @@ pub fn view<'a>(form: &'a Form, safe: &'a Safe, lx: LookContext<'a>) -> Element<
         Message::Page,
     );
     let body: Element<'a, Message> = match form.page {
-        Page::Connection => connection(form, safe),
+        Page::Connection => connection(form, safe, reconnects),
         Page::Appearance => appearance::full(
             appearance::Look {
                 effective: tero_core::appearance::resolve(lx.below, [&form.appearance]),
@@ -390,7 +409,7 @@ pub fn view<'a>(form: &'a Form, safe: &'a Safe, lx: LookContext<'a>) -> Element<
 }
 
 /// Where the host is, what it is called, and how to sign in.
-fn connection<'a>(form: &'a Form, safe: &'a Safe) -> Element<'a, Message> {
+fn connection<'a>(form: &'a Form, safe: &'a Safe, by_default: bool) -> Element<'a, Message> {
     let identities: Vec<Choice> = safe
         .identities
         .iter()
@@ -498,7 +517,21 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe) -> Element<'a, Message> {
         Some("Jump host"),
         select(jumps, selected_jump, Message::Jump).width(Length::Fill),
     );
-    let mut sections = column![address, general, ssh, jump].spacing(tokens::form::GROUP_GAP);
+    let staying = form_section(
+        Some("When the connection drops"),
+        form_setting(
+            "Reconnect by itself",
+            Some(match form.reconnect {
+                None => "As in Settings until you change it.",
+                Some(_) => "Set for this host.",
+            }),
+            switch(form.reconnect.unwrap_or(by_default), move |on| {
+                Message::Reconnect { on, by_default }
+            }),
+        ),
+    );
+    let mut sections =
+        column![address, general, ssh, jump, staying].spacing(tokens::form::GROUP_GAP);
     let never = form.ai == AiPolicy::NeverSend;
     let mut ai = column![form_setting(
         "Never send to AI",
@@ -571,5 +604,31 @@ mod tests {
         assert_eq!(h.ai_asks, None);
         let h = kept(&mut form, Message::NeverSend(true));
         assert_eq!(h.ai, tero_ai::AiPolicy::NeverSend);
+    }
+
+    #[test]
+    fn reconnecting_follows_settings_until_set_for_the_host() {
+        let mut form = Form::edit(&Host::new("web", "10.0.0.1", "deploy"));
+        let kept = |form: &mut Form, m| match update(form, m) {
+            Action::Changed(h) => h,
+            _ => panic!("not kept"),
+        };
+        let off = Message::Reconnect {
+            on: false,
+            by_default: true,
+        };
+        let h = kept(&mut form, off);
+        assert_eq!(h.reconnect, Some(false));
+        assert!(!h.reconnects(true));
+        // Set back to what Settings says, it follows Settings again.
+        let h = kept(
+            &mut form,
+            Message::Reconnect {
+                on: true,
+                by_default: true,
+            },
+        );
+        assert_eq!(h.reconnect, None);
+        assert!(!h.reconnects(false));
     }
 }

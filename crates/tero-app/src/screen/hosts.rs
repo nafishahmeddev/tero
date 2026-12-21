@@ -347,6 +347,14 @@ pub fn status_line(a: &Activity, id: Uuid) -> (Presence, String) {
         Some(Status::Connecting) => (Presence::Working, "Connecting…".to_owned()),
         Some(Status::NeedsInput) => (Presence::NeedsYou, "Waiting for you".to_owned()),
         Some(Status::Failed(_)) => (Presence::Failed, "Couldn't connect".to_owned()),
+        Some(st @ Status::Away(away)) => (
+            st.presence(),
+            match away.now {
+                crate::session::Phase::Stopped(_) => "Connection lost".to_owned(),
+                crate::session::Phase::AskingYou => "Waiting for you".to_owned(),
+                _ => "Reconnecting…".to_owned(),
+            },
+        ),
         Some(Status::Closed(_)) | None => (
             Presence::Idle,
             match a.last_used.get(&id) {

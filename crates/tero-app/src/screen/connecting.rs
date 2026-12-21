@@ -2,8 +2,9 @@
 //! jump chain (reach, check the key, sign in), then the shell, each with
 //! where it stands.
 use crate::net::Step;
-use crate::session::Status;
+use crate::session::{Away, Phase, Status};
 use std::time::{Duration, Instant};
+use tero_core::reconnect::Stop;
 use tero_core::{Host, SignInMethod, Stage};
 use tero_ui::components::{Hop, StepState};
 
@@ -122,6 +123,34 @@ pub fn hops(chain_len: usize, now: usize, status: &Status) -> Vec<Hop> {
         .collect()
 }
 
+/// The way drawn in the foot of a pane whose connection is away: this
+/// computer's hop first, then each host of a chain `chain_len` long.
+/// `now`: the step a try has reached.
+pub fn away_hops(chain_len: usize, now: usize, away: &Away) -> Vec<Hop> {
+    let all = |hop| vec![hop; chain_len + 1];
+    // Reached up to the server, the last stretch as `last`.
+    let ending = |last| {
+        let mut h = all(Hop::Reached);
+        if let Some(l) = h.last_mut() {
+            *l = last;
+        }
+        h
+    };
+    match away.now {
+        // No network: this computer's side is down, so every stop is quiet.
+        Phase::Waiting(_) if away.retry.local => all(Hop::Ahead),
+        Phase::Waiting(_) => ending(Hop::Failed),
+        Phase::Trying => {
+            let mut h = vec![Hop::Reached];
+            h.extend(hops(chain_len, now, &Status::Connecting));
+            h
+        }
+        Phase::AskingYou => all(Hop::Reached),
+        Phase::Stopped(Stop::ByYou) => ending(Hop::Ahead),
+        Phase::Stopped(Stop::Refused | Stop::TimedOut) => ending(Hop::Failed),
+    }
+}
+
 /// Each planned step with its label and state, given the steps `seen` so
 /// far and the session's status.
 pub fn rows(plan: &[Step], seen: &[Step], status: &Status) -> Vec<(String, StepState)> {
@@ -134,7 +163,7 @@ pub fn rows(plan: &[Step], seen: &[Step], status: &Status) -> Vec<(String, StepS
                 std::cmp::Ordering::Greater => StepState::Ahead,
                 std::cmp::Ordering::Equal => match status {
                     Status::Connected | Status::Closed(_) => StepState::Done,
-                    Status::Connecting => StepState::Now,
+                    Status::Connecting | Status::Away(_) => StepState::Now,
                     Status::NeedsInput => StepState::Waiting,
                     Status::Failed(_) => StepState::Failed,
                 },
@@ -172,6 +201,30 @@ mod tests {
         let mut h = Host::new(label, "10.0.0.1", "deploy");
         h.auth = auth;
         h
+    }
+
+    #[test]
+    fn the_foot_draws_where_the_way_broke() {
+        use tero_core::Lost;
+        let mut a = Away::new(Lost::NoAnswer, Instant::now());
+        a.now = Phase::Waiting(Instant::now());
+        // This computer, a jump host, the server.
+        assert_eq!(
+            away_hops(2, 0, &a),
+            [Hop::Reached, Hop::Reached, Hop::Failed]
+        );
+        a.retry.local = true;
+        assert_eq!(away_hops(2, 0, &a), [Hop::Ahead; 3]);
+        a.retry.local = false;
+        a.now = Phase::Trying;
+        // The try has reached the second host's key check.
+        assert_eq!(away_hops(2, 4, &a), [Hop::Reached, Hop::Reached, Hop::Now]);
+        a.now = Phase::AskingYou;
+        assert_eq!(away_hops(1, 0, &a), [Hop::Reached; 2]);
+        a.now = Phase::Stopped(Stop::Refused);
+        assert_eq!(away_hops(1, 0, &a), [Hop::Reached, Hop::Failed]);
+        a.now = Phase::Stopped(Stop::ByYou);
+        assert_eq!(away_hops(1, 0, &a), [Hop::Reached, Hop::Ahead]);
     }
 
     #[test]

@@ -112,6 +112,8 @@ pub enum Message {
     Look(LookEdit),
     Scrollback(Scrollback),
     CopyOnSelect(bool),
+    /// Try lost connections again by themselves.
+    Reconnect(bool),
     /// Switch AI on or off.
     Assist(bool),
     /// The model AI uses.
@@ -191,6 +193,7 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
         Message::Look(edit) => edit.apply_to_base(&mut next.terminal.look),
         Message::Scrollback(Scrollback(n)) => next.terminal.scrollback = n,
         Message::CopyOnSelect(on) => next.terminal.copy_on_select = on,
+        Message::Reconnect(on) => next.terminal.reconnect = on,
         Message::Assist(on) => next.ai.enabled = on,
         Message::Provider(p) => {
             state.drop_key();
@@ -803,6 +806,11 @@ fn general(settings: &Settings) -> Element<'_, Message> {
                 "Copy on select",
                 Some("Selected text goes to the clipboard right away."),
                 switch(t.copy_on_select, Message::CopyOnSelect),
+            ),
+            setting_row(
+                "Reconnect dropped connections by themselves",
+                Some("Tries for 15 minutes, then stops. A host can say otherwise."),
+                switch(t.reconnect, Message::Reconnect),
             ),
         ],
     );

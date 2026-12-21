@@ -196,6 +196,22 @@ impl Terminal {
         out
     }
 
+    /// Ready for a new shell on the same screen (a reconnect): whatever
+    /// the old one left set is put back as a fresh terminal has it (a
+    /// full-screen program's screen left, colours, mouse and paste modes,
+    /// the cursor shown), and the next output starts on a line of its
+    /// own. The rows already there stay.
+    pub fn fresh_shell(&mut self) {
+        const RESET: &[u8] = b"\x1b[?1049l\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>";
+        let held = self.hold();
+        self.parser.advance(&mut self.term, RESET);
+        if self.term.grid().cursor.point.column.0 > 0 {
+            self.parser.advance(&mut self.term, b"\r\n");
+        }
+        self.keep(held);
+        let _ = self.drain();
+    }
+
     /// Lines of scrollback it keeps at most.
     pub(crate) fn scrollback_kept(&self) -> usize {
         self.scrollback
@@ -504,6 +520,20 @@ mod tests {
             scrollback: 100,
             ..Options::default()
         }
+    }
+
+    #[test]
+    fn a_fresh_shell_leaves_what_the_old_one_set_but_keeps_its_rows() {
+        let mut t = Terminal::new(20, 5, small());
+        t.feed(b"old output\r\n$ vim\x1b[?1049h\x1b[?2004h\x1b[?25l\x1b[31mtext");
+        assert!(t.full_screen());
+        t.fresh_shell();
+        assert!(!t.full_screen());
+        assert!(!t.mode().contains(TermMode::BRACKETED_PASTE));
+        assert!(t.mode().contains(TermMode::SHOW_CURSOR));
+        assert!(t.screen_text().contains("old output"));
+        // The next output starts a line of its own.
+        assert_eq!(t.term.grid().cursor.point.column.0, 0);
     }
 
     #[test]

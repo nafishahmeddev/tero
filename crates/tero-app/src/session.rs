@@ -3,7 +3,9 @@ use crate::assist::{Talk, at_prompt};
 use crate::net::{ConnectError, Step, Transport};
 use iced::Task;
 use std::time::Instant;
-use tero_core::shell::{ShellEvent, ShellInput};
+use tero_core::Lost;
+use tero_core::reconnect::{Retry, Stop};
+use tero_core::shell::{Ending, ShellEvent, ShellInput};
 use tero_term::{BlockId, Options, Output, Select, Terminal};
 use tero_ui::components::Presence;
 use uuid::Uuid;
@@ -13,14 +15,69 @@ pub type SessionId = u64;
 /// How text starts that a shell takes as pasted, not typed.
 const PASTED: &[u8] = b"\x1b[200~";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Connecting,
     Connected,
     /// Waiting for the user (password / passphrase).
     NeedsInput,
     Failed(String),
-    Closed(Option<u32>),
+    Closed(Ending),
+    /// Its connection was lost and is being tried again; the terminal
+    /// stays as it was.
+    Away(Away),
+}
+
+/// A session whose connection was lost, while it is tried again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Away {
+    pub retry: Retry,
+    /// How it was lost.
+    pub lost: Lost,
+    pub now: Phase,
+}
+
+/// Where tries for a lost connection stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// The next try starts at this moment.
+    Waiting(Instant),
+    /// A try is under way.
+    Trying,
+    /// Waiting for you to type a secret.
+    AskingYou,
+    /// No more tries until you ask.
+    Stopped(Stop),
+}
+
+impl Away {
+    pub fn new(lost: Lost, since: Instant) -> Self {
+        Self {
+            retry: Retry::new(since),
+            lost,
+            now: Phase::Trying,
+        }
+    }
+
+    /// What the foot says, at `now`, about the host named `host`.
+    pub fn words(&self, host: &str, now: Instant) -> String {
+        match self.now {
+            Phase::Waiting(_) if self.retry.local => {
+                "No network. Reconnecting when it's back".into()
+            }
+            Phase::Waiting(at) => {
+                let left = at
+                    .saturating_duration_since(now)
+                    .as_secs_f32()
+                    .ceil()
+                    .max(1.0);
+                format!("Connection lost. Reconnecting in {left:.0} s")
+            }
+            Phase::Trying => "Reconnecting…".into(),
+            Phase::AskingYou => "Enter the password to reconnect.".into(),
+            Phase::Stopped(stop) => stop.words(host),
+        }
+    }
 }
 
 impl Status {
@@ -32,6 +89,11 @@ impl Status {
             Status::Connected => Presence::Live,
             Status::Failed(_) => Presence::Failed,
             Status::Closed(_) => Presence::Idle,
+            Status::Away(a) => match a.now {
+                Phase::Waiting(_) | Phase::Trying => Presence::Working,
+                Phase::AskingYou => Presence::NeedsYou,
+                Phase::Stopped(_) => Presence::Failed,
+            },
         }
     }
 }
@@ -41,7 +103,9 @@ pub enum Message {
     Connected(Result<Transport, ConnectError>),
     /// A step of connecting started.
     Step(Step),
-    Shell(ShellEvent),
+    /// What the shell of connection number `.0` said: one that was
+    /// replaced by a reconnect is no longer heard.
+    Shell(u32, ShellEvent),
     Input(Vec<u8>),
     Resize(u16, u16),
     Scroll(i32),
@@ -139,6 +203,14 @@ pub struct Session {
     pub ai: Talk,
     /// What its shell did since the app last looked.
     pub happened: Vec<Happened>,
+    /// It signed in at least once: a later loss may be tried again.
+    pub signed_in: bool,
+    /// Which of its connections is the live one, counted from 1.
+    pub generation: u32,
+    /// The lines a reconnect left between old output and new.
+    pub dividers: Vec<(BlockId, String)>,
+    /// When its connection was lost, on the wall clock, while away.
+    pub away_since: Option<std::time::SystemTime>,
 }
 
 impl Session {
@@ -169,6 +241,10 @@ impl Session {
             find: None,
             ai: Talk::default(),
             happened: Vec::new(),
+            signed_in: false,
+            generation: 0,
+            dividers: Vec::new(),
+            away_since: None,
         }
     }
 
@@ -199,6 +275,11 @@ impl Session {
         matches!(self.status, Status::Connected)
     }
 
+    /// Its connection was lost and tries are under way or stopped.
+    pub fn is_away(&self) -> bool {
+        matches!(self.status, Status::Away(_))
+    }
+
     /// Whether its terminal takes typing when it is the pane in front:
     /// live, and neither the find bar's field nor a question's holding
     /// the keyboard.
@@ -211,6 +292,29 @@ impl Session {
         if let Some(f) = &mut self.find {
             f.typing = false;
         }
+    }
+
+    /// The connection was lost at `at`: tries begin, the terminal stays.
+    pub fn go_away(&mut self, lost: Lost, at: Instant) {
+        self.link = None;
+        self.status = Status::Away(Away::new(lost, at));
+    }
+
+    /// A try starts now, keeping the terminal.
+    pub fn try_again(&mut self) {
+        if let Status::Away(a) = &mut self.status {
+            a.now = Phase::Trying;
+        }
+        self.steps.clear();
+    }
+
+    /// Back after a reconnect: the screen is made ready for the new
+    /// shell, and `divider` (its block) is left between old and new with
+    /// `words`.
+    pub fn came_back(&mut self, divider: BlockId, words: String) {
+        self.terminal.fresh_shell();
+        self.terminal.place_before_cursor(divider);
+        self.dividers.push((divider, words));
     }
 
     /// Reset for a reconnect attempt.
@@ -311,25 +415,30 @@ impl Session {
                     rows: self.terminal.lines() as u32,
                 });
                 self.link = Some(link);
+                self.generation += 1;
+                self.signed_in = true;
                 self.status = Status::Connected;
             }
+            // While away, the app decides what a failed try leads to.
+            Message::Connected(Err(_)) if matches!(self.status, Status::Away(_)) => {}
             Message::Connected(Err(
                 ConnectError::NeedPassword(_) | ConnectError::NeedPassphrase(_),
             )) => {
                 self.status = Status::NeedsInput;
             }
-            Message::Connected(Err(ConnectError::Failed(e))) => {
+            Message::Connected(Err(ConnectError::Failed(e) | ConnectError::Refused(e))) => {
                 self.status = Status::Failed(e);
             }
             Message::Connected(Err(ConnectError::Cancelled)) => {
                 self.status = Status::Failed("Cancelled".into());
             }
-            Message::Shell(ShellEvent::Output(bytes)) => {
+            Message::Shell(n, _) if n != self.generation => {}
+            Message::Shell(_, ShellEvent::Output(bytes)) => {
                 let reported = self.terminal.feed(&bytes);
                 self.reported(reported);
             }
-            Message::Shell(ShellEvent::Exit(code)) => {
-                self.status = Status::Closed(code);
+            Message::Shell(_, ShellEvent::Ended(ending)) => {
+                self.status = Status::Closed(ending);
                 self.link = None;
             }
             Message::Input(bytes) => {

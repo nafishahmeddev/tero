@@ -44,12 +44,39 @@ pub struct Entry {
     /// The safe the host was opened from.
     #[serde(default)]
     pub safe: Option<Uuid>,
+    /// Drops and returns while it was open, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<Event>,
+}
+
+/// Something that happened to a logged session while it was open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Event {
+    /// The connection was lost, and why ("no answer to keepalive").
+    Dropped { at: u64, why: String },
+    /// It came back.
+    Reconnected { at: u64 },
+}
+
+impl Event {
+    pub fn at(&self) -> u64 {
+        match self {
+            Event::Dropped { at, .. } | Event::Reconnected { at } => *at,
+        }
+    }
 }
 
 impl Entry {
     /// Seconds it was open, once it has ended.
     pub fn duration(&self) -> Option<u64> {
         Some(self.ended?.saturating_sub(self.started))
+    }
+
+    /// It ended dropped: the last thing that happened was a drop that
+    /// never came back.
+    pub fn ended_dropped(&self) -> bool {
+        self.ended.is_some() && matches!(self.events.last(), Some(Event::Dropped { .. }))
     }
 }
 
@@ -99,6 +126,7 @@ impl History {
                 outcome: Outcome::Connecting,
                 bookmark: None,
                 safe,
+                events: Vec::new(),
             },
         );
         self.trim();
@@ -129,6 +157,20 @@ impl History {
     pub fn connected(&mut self, id: Uuid) {
         if let Some(e) = self.get_mut(id) {
             e.outcome = Outcome::Connected;
+        }
+    }
+
+    /// The session's connection was lost at `now`.
+    pub fn dropped(&mut self, id: Uuid, now: u64, why: String) {
+        if let Some(e) = self.get_mut(id).filter(|e| e.ended.is_none()) {
+            e.events.push(Event::Dropped { at: now, why });
+        }
+    }
+
+    /// The session's connection came back at `now`.
+    pub fn reconnected(&mut self, id: Uuid, now: u64) {
+        if let Some(e) = self.get_mut(id).filter(|e| e.ended.is_none()) {
+            e.events.push(Event::Reconnected { at: now });
         }
     }
 
@@ -197,6 +239,47 @@ mod tests {
         assert_eq!(h.entries[1].id, a);
         assert_eq!(h.entries[1].address, "web.example");
         assert_eq!(h.entries[1].outcome, Outcome::Connecting);
+    }
+
+    #[test]
+    fn drops_and_returns_are_kept_in_order_while_it_is_open() {
+        let mut h = History::default();
+        let e = h.start(&host(22), None, 100);
+        h.connected(e);
+        h.dropped(e, 200, "no answer to keepalive".into());
+        h.reconnected(e, 230);
+        assert!(!h.entries[0].ended_dropped());
+        h.dropped(e, 300, "network error".into());
+        h.end(e, 400, None);
+        // Nothing is added once it has ended.
+        h.reconnected(e, 500);
+        let entry = &h.entries[0];
+        assert_eq!(
+            entry.events,
+            vec![
+                Event::Dropped {
+                    at: 200,
+                    why: "no answer to keepalive".into()
+                },
+                Event::Reconnected { at: 230 },
+                Event::Dropped {
+                    at: 300,
+                    why: "network error".into()
+                },
+            ]
+        );
+        assert!(entry.ended_dropped());
+    }
+
+    #[test]
+    fn an_entry_without_events_reads_and_writes_as_before() {
+        let mut h = History::default();
+        let e = h.start(&host(22), None, 100);
+        let json = serde_json::to_string(&h).unwrap_or_default();
+        assert!(!json.contains("events"));
+        let back: History = serde_json::from_str(&json).unwrap_or_default();
+        assert_eq!(back.entries[0].id, e);
+        assert!(back.entries[0].events.is_empty());
     }
 
     #[test]
