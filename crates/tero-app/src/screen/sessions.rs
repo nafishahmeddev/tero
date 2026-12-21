@@ -21,9 +21,9 @@ use tero_core::safe::Lookup;
 use tero_core::settings::Settings;
 use tero_term::TerminalView;
 use tero_ui::components::{
-    ANEW_KEYS, Button, ChallengeCard, ChromeTab, FindBar, Hop, HostKeyCard, ListRow, MenuEntry,
-    MenuItem, PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop, TextField,
-    TileSize, button_row, centered_scroll, challenge_card, check, chrome_toggle,
+    ANEW_KEYS, Activity, Button, ChallengeCard, ChromeTab, FindBar, Hop, HostKeyCard, ListRow,
+    MenuEntry, MenuItem, PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop,
+    TextField, TileSize, button_row, centered_scroll, challenge_card, check, chrome_toggle,
     chrome_unavailable, code_block, empty_state, field_row, field_rows, form_card, host_key_card,
     pane_frame, pane_header, pane_switcher, panel_disclosure, panel_section, panel_title,
     quiet_tile, rail_color, route, route_line, scroll, search_field, secret_card, session_bar,
@@ -208,6 +208,7 @@ pub fn chrome_tabs<'a>(
                 None if lead.is_local() => tab = tab.icon(Icon::Terminal),
                 None => {}
             }
+            tab = tab.activity(tab_activity(w, cx.sessions));
             if tab_presence(w, cx.sessions) == Presence::Failed {
                 tab = tab.tone(Tone::Danger);
             }
@@ -277,6 +278,15 @@ pub fn new_tab_drop<'a>(
 
 /// The tab's dot: the most pressing state of its panes (failed, then
 /// waiting for you, then connecting, then live).
+/// The most pressing activity of a tab's sessions.
+fn tab_activity(w: &Workspace, sessions: &[Session]) -> Option<Activity> {
+    let marks = w
+        .sessions()
+        .filter_map(|id| sessions.iter().find(|s| s.id == id))
+        .filter_map(|s| s.marks.shown(s.terminal.running().map(|_| None)));
+    Activity::first(marks)
+}
+
 fn tab_presence(w: &Workspace, sessions: &[Session]) -> Presence {
     let states: Vec<Presence> = w
         .sessions()

@@ -7,6 +7,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let before = self.tabs.active().map(|w| w.id);
         let task = self.route(message);
+        self.clear_seen();
         if self.tabs.active().map(|w| w.id) == before {
             return task;
         }
@@ -50,6 +51,8 @@ impl App {
             Message::Session(id, msg) => return self.on_session(id, msg),
             Message::Reconnect(id) => return self.reconnect(id),
             Message::Away(msg) => return self.on_away(msg),
+            Message::WindowFocus(on) => self.window_focused = on,
+            Message::Quiet => self.look_for_questions(),
             Message::Sftp(msg) => return self.on_sftp(msg),
             Message::SftpConnected(id, r) => return self.on_sftp_connected(id, r),
             Message::OpenSftp(id) => return self.sftp_from_session(id),

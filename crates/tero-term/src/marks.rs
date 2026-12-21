@@ -460,6 +460,19 @@ impl Watch {
         }
     }
 
+    /// The command the shell said is running, as typed: `Some(None)` when
+    /// it said one runs but not what.
+    pub fn running(&self) -> Option<Option<&str>> {
+        match &self.stage {
+            Stage::Running {
+                command,
+                guessed: false,
+                ..
+            } => Some(command.as_deref()),
+            _ => None,
+        }
+    }
+
     /// The last command, if it failed.
     pub fn failure(&self) -> Option<&Ran> {
         self.ran.back().filter(|_| self.failed)
@@ -507,6 +520,34 @@ mod tests {
 
     fn run(t: &mut Terminal, typed: &str, output: &str, end: &str) {
         t.feed(format!("{PROMPT}{typed}\r\n\x1b]133;C\x07{output}\x1b]133;D{end}\x07").as_bytes());
+    }
+
+    #[test]
+    fn a_running_command_is_known_and_asks_only_on_a_line_that_asks() {
+        let mut t = watched();
+        assert_eq!(t.running(), None);
+        t.feed(format!("{PROMPT}sudo apt upgrade\r\n\x1b]133;C\x07").as_bytes());
+        assert_eq!(t.running(), Some(Some("sudo apt upgrade")));
+        t.feed(b"Reading package lists... Done\r\n");
+        assert!(!t.asks());
+        t.feed(b"[sudo] password for deploy: ");
+        assert!(t.asks());
+        t.feed(b"\r\nDo you want to continue? [Y/n] ");
+        assert!(t.asks());
+        // A full-screen program never asks.
+        t.feed(b"\x1b[?1049hPick: ");
+        assert!(!t.asks());
+        t.feed(b"\x1b[?1049l\x1b]133;D;0\x07");
+        assert_eq!(t.running(), None);
+        assert!(!t.asks());
+    }
+
+    #[test]
+    fn a_shell_that_does_not_report_never_runs_or_asks() {
+        let mut t = Terminal::new(40, 6, Options::default());
+        t.feed(b"web$ sudo ls\r\nPassword: ");
+        assert_eq!(t.running(), None);
+        assert!(!t.asks());
     }
 
     #[test]

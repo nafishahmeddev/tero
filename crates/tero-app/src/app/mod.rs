@@ -18,6 +18,7 @@ mod onboarding;
 mod prompts;
 mod reconnect;
 mod safes;
+mod watching;
 pub use safes::{SafeForm, SafeMessage, SafeState};
 #[cfg(test)]
 mod input_tests;
@@ -137,6 +138,10 @@ pub enum Message {
     Reconnect(SessionId),
     /// Tries for a lost connection.
     Away(reconnect::AwayMessage),
+    /// Tero became the app in front (`true`) or stopped being it.
+    WindowFocus(bool),
+    /// Look whether a quiet running command is asking something.
+    Quiet,
     Sftp(crate::screen::files::Message),
     SftpConnected(
         SessionId,
@@ -264,6 +269,8 @@ pub struct App {
     next_id: u64,
     /// The wall clock at the last tick of the sleep watch.
     last_tick: Option<std::time::SystemTime>,
+    /// Tero is the app in front.
+    window_focused: bool,
     shooter: Option<shot::Shooter>,
     /// The screenshot script waits for the first safe to open.
     shot_started: bool,
@@ -352,6 +359,7 @@ impl App {
             toasts: Vec::new(),
             next_id: 1,
             last_tick: None,
+            window_focused: true,
             shooter: shot::Shooter::from_args(),
             shot_started: false,
             onboarding: None,
@@ -527,7 +535,11 @@ impl App {
             // window still closes what is in front, in one press.
             iced::event::listen_with(shortcuts::escape_taken),
             iced::system::theme_changes().map(Message::SystemTheme),
+            iced::event::listen_with(watching::window_focus),
         ];
+        if self.sessions.iter().any(|s| s.terminal.running().is_some()) {
+            subs.push(time::every(watching::LOOK).map(|_| Message::Quiet));
+        }
         // A clock only while something on screen counts: toasts fading, or
         // the time connected on the side panel's Host page.
         let live_clock = self.screen == Screen::Sessions

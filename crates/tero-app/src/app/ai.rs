@@ -228,7 +228,6 @@ fn connection(ai: &AiSettings) -> AiSettings {
     AiSettings {
         enabled: false,
         preview_cloud: true,
-        shell_reports: true,
         remember: true,
         introduced: false,
         ..ai.clone()
@@ -363,7 +362,6 @@ impl App {
         }
         let uses: Vec<Use> = self.sessions.iter().map(|s| self.ai_use(s)).collect();
         for (s, used) in self.sessions.iter_mut().zip(uses) {
-            s.terminal.watch(used == Use::Allowed);
             if used != Use::Allowed {
                 let gone = std::mem::take(&mut s.ai);
                 for b in blocks_of(&gone) {
@@ -375,12 +373,10 @@ impl App {
 
     /// How the shell of a session on `host` is started.
     pub(super) fn reports(&self, host: Option<Uuid>) -> Reports {
-        let ai = &self.settings.ai;
         let plain = host
             .and_then(|h| self.lookup().host(h))
             .is_some_and(|h| h.plain_shell);
-        let used = assist::allowed(ai.enabled, host, self.lookup()) == Use::Allowed;
-        if used && ai.shell_reports && !plain {
+        if self.settings.terminal.shell_reports && !plain {
             Reports::Commands
         } else {
             Reports::Nothing
@@ -1323,14 +1319,26 @@ impl App {
     /// ended and what follows it, offer a fix for one that failed, run what
     /// waited.
     pub(super) fn after_shell(&mut self, id: SessionId) -> Task<AppMessage> {
+        // Its commands are followed for its tab's activity too; AI hears
+        // of them only where it may.
+        let allowed = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .is_some_and(|s| self.ai_use(s) == Use::Allowed);
         let Some(s) = self.session_mut(id) else {
             return Task::none();
         };
+        if !allowed {
+            s.happened.clear();
+            return Task::none();
+        }
         let mut follows = Vec::new();
         for h in std::mem::take(&mut s.happened) {
             match h {
                 Happened::Started => self.take_hint(id),
                 Happened::Ended => follows.push(self.command_ended(id)),
+                Happened::Bell => {}
             }
         }
         self.advance(id);

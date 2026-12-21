@@ -2438,3 +2438,95 @@ mod reconnecting {
         assert!(!x.terminal.screen_text().contains("stale output"));
     }
 }
+
+mod watching {
+    use super::*;
+    use crate::session::Message as SessionMessage;
+    use tero_core::shell::ShellEvent;
+    use tero_ui::components::Activity;
+
+    fn prints(f: &mut Fixture, s: SessionId, text: &str) {
+        f.send(vec![Message::Session(
+            s,
+            SessionMessage::Shell(0, ShellEvent::Output(text.as_bytes().to_vec())),
+        )]);
+    }
+
+    fn mark(f: &Fixture, s: SessionId) -> Option<Activity> {
+        let x = f.app.sessions.iter().find(|x| x.id == s).expect("session");
+        x.marks.shown(x.terminal.running().map(|_| None))
+    }
+
+    /// Two live tabs: the first out of sight behind the second.
+    fn two_tabs(name: &str) -> (Fixture, (TabId, SessionId), (TabId, SessionId)) {
+        let mut f = fixture(name);
+        let a = f.tab();
+        let b = f.tab();
+        for s in [a.1, b.1] {
+            if let Some(x) = f.app.session_mut(s) {
+                x.status = crate::session::Status::Connected;
+                x.terminal.watch(true);
+            }
+        }
+        f.send(vec![Message::SelectTab(b.0)]);
+        (f, a, b)
+    }
+
+    const PROMPT: &str = "\x1b]133;A\x07web$ \x1b]133;B\x07";
+
+    #[test]
+    fn what_happens_behind_another_tab_is_marked_until_it_is_looked_at() {
+        let (mut f, (tab_a, a), (_, b)) = two_tabs("watch-tabs");
+        prints(&mut f, a, "12:01 GET /health 200\r\n");
+        assert_eq!(mark(&f, a), Some(Activity::NewOutput));
+        // The tab in front is never marked.
+        prints(&mut f, b, "hello\r\n");
+        assert_eq!(mark(&f, b), None);
+        prints(&mut f, a, &format!("{PROMPT}make\r\n\x1b]133;C\x07"));
+        prints(&mut f, a, "error\r\n\x1b]133;D;2\x07");
+        assert_eq!(mark(&f, a), Some(Activity::Failed(2)));
+        prints(&mut f, a, "\x07");
+        assert_eq!(mark(&f, a), Some(Activity::Failed(2)));
+        f.send(vec![Message::SelectTab(tab_a)]);
+        assert_eq!(mark(&f, a), None);
+    }
+
+    #[test]
+    fn behind_another_app_even_the_tab_in_front_is_out_of_sight() {
+        let (mut f, _, (_, b)) = two_tabs("watch-focus");
+        f.send(vec![Message::WindowFocus(false)]);
+        prints(
+            &mut f,
+            b,
+            &format!("{PROMPT}make\r\n\x1b]133;C\x07done\r\n\x1b]133;D;0\x07"),
+        );
+        assert_eq!(mark(&f, b), Some(Activity::Done));
+        f.send(vec![Message::WindowFocus(true)]);
+        assert_eq!(mark(&f, b), None);
+    }
+
+    #[test]
+    fn a_running_command_is_a_ring_and_a_quiet_question_waits_for_you() {
+        let (mut f, _, (_, b)) = two_tabs("watch-asks");
+        f.send(vec![Message::WindowFocus(false)]);
+        prints(
+            &mut f,
+            b,
+            &format!("{PROMPT}sudo apt upgrade\r\n\x1b]133;C\x07"),
+        );
+        prints(&mut f, b, "Do you want to continue? [Y/n] ");
+        // Not yet quiet for long enough.
+        f.send(vec![Message::Quiet]);
+        assert_eq!(mark(&f, b), Some(Activity::NewOutput));
+        if let Some(x) = f.app.session_mut(b) {
+            x.last_output -= crate::activity::QUIET;
+            x.marks.seen();
+        }
+        assert_eq!(mark(&f, b), Some(Activity::Running(None)));
+        f.send(vec![Message::Quiet]);
+        assert_eq!(mark(&f, b), Some(Activity::Waiting));
+        // Output moving on: no longer waiting.
+        prints(&mut f, b, "y\r\nUnpacking…\r\n");
+        assert_eq!(mark(&f, b), Some(Activity::NewOutput));
+    }
+}

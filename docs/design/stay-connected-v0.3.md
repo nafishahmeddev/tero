@@ -146,7 +146,7 @@ while waiting for you, and **Failed** when stopped.
 
 | Where | Name | Values | Default |
 | --- | --- | --- | --- |
-| Host editor › Connection | Reconnect by itself | A switch that follows Settings until changed ("As in Settings until you change it.") | As in Settings |
+| Host editor › Session | Reconnect by itself | A switch that follows Settings until changed ("As in Settings until you change it.") | As in Settings |
 | Settings › General › Sessions | Reconnect dropped connections by themselves ("Tries for 15 minutes, then stops. A host can say otherwise.") | On / Off | On |
 
 ### Connection log
@@ -189,6 +189,11 @@ in front.
 
 A session without command marks (a plain shell, or a server that
 doesn't run Tero's start script) can only show Rang and New output.
+Command marks no longer depend on AI: Settings › General › Sessions
+has "Shells report their commands" (on), and the host editor's
+Session section has "Shell reports its commands" for a host whose
+shell can't take the start script. AI still hears of commands only
+where it may.
 
 **Waiting for you:** a command is running, nothing has arrived for
 3 s, the cursor sits on a line that isn't empty, and that line ends in

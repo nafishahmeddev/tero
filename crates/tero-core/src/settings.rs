@@ -44,6 +44,10 @@ pub struct TerminalSettings {
     /// Try a lost connection again by itself, unless its host says not.
     #[serde(default = "yes")]
     pub reconnect: bool,
+    /// Start shells so that they say where each command starts and how it
+    /// ends: its tab's activity, notifications and AI read it.
+    #[serde(default = "yes")]
+    pub shell_reports: bool,
 }
 
 fn yes() -> bool {
@@ -61,6 +65,7 @@ impl Default for TerminalSettings {
             scrollback: 10_000,
             copy_on_select: false,
             reconnect: true,
+            shell_reports: true,
         }
     }
 }
@@ -81,8 +86,6 @@ pub struct AiSettings {
     pub cloud: AiServer,
     /// Show what is sent before it leaves this computer's network.
     pub preview_cloud: bool,
-    /// Start shells so that they say how each command ends.
-    pub shell_reports: bool,
     /// Keep the last conversation on each host, sealed in its safe.
     pub remember: bool,
     /// How to ask was shown at a prompt, once.
@@ -110,7 +113,6 @@ impl Default for AiSettings {
             anthropic_model: ANTHROPIC_MODEL.to_owned(),
             cloud: AiServer::default(),
             preview_cloud: true,
-            shell_reports: true,
             remember: true,
             introduced: false,
         }

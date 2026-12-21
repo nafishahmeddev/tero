@@ -574,11 +574,18 @@ impl App {
         {
             task = Task::batch([task, self.sign_in_failed(id, host)]);
         }
+        let output = matches!(&msg, session::Message::Shell(n, ShellEvent::Output(_)) if Some(*n) == current);
         let finished_selection = matches!(msg, session::Message::Select(Select::Finish));
         let pressed = matches!(msg, session::Message::Select(Select::Start { .. }));
         let copy_on_select = self.settings.terminal.copy_on_select;
         if let Some(s) = self.session_mut(id) {
             let follow = s.apply(msg).map(move |m| Message::Session(id, m));
+            if output {
+                self.noted_output(id);
+            }
+            let Some(s) = self.session_mut(id) else {
+                return Task::batch([task, follow]);
+            };
             let copy = match s.terminal.selection_text() {
                 Some(text) if finished_selection && copy_on_select => iced::clipboard::write(text),
                 _ => Task::none(),

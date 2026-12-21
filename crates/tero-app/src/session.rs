@@ -133,6 +133,8 @@ pub enum Happened {
     Started,
     /// The last of `terminal.ran()` ended.
     Ended,
+    /// The bell rang.
+    Bell,
 }
 
 /// A text-size change for one session.
@@ -211,6 +213,10 @@ pub struct Session {
     pub dividers: Vec<(BlockId, String)>,
     /// When its connection was lost, on the wall clock, while away.
     pub away_since: Option<std::time::SystemTime>,
+    /// What happened while it was out of sight.
+    pub marks: crate::activity::Marks,
+    /// When its shell last sent output.
+    pub last_output: Instant,
 }
 
 impl Session {
@@ -224,6 +230,9 @@ impl Session {
     ) -> Self {
         let number = next_number(others.iter().filter(|s| s.label == label).map(|s| s.number));
         let tunnels = runs_tunnels(host, others.iter().map(|s| (s.host, s.tunnels)));
+        // Its commands are followed whenever its shell reports them.
+        let mut terminal = Terminal::new(100, 30, options);
+        terminal.watch(true);
         Self {
             id,
             host,
@@ -231,7 +240,7 @@ impl Session {
             number,
             title: None,
             status: Status::Connecting,
-            terminal: Terminal::new(100, 30, options),
+            terminal,
             link: None,
             started: Instant::now(),
             log: None,
@@ -245,6 +254,8 @@ impl Session {
             generation: 0,
             dividers: Vec::new(),
             away_since: None,
+            marks: crate::activity::Marks::default(),
+            last_output: Instant::now(),
         }
     }
 
@@ -338,7 +349,7 @@ impl Session {
             match out {
                 Output::Write(b) => self.send(b),
                 Output::Title(t) => self.title = (!t.is_empty()).then_some(t),
-                Output::Bell => {}
+                Output::Bell => self.happened.push(Happened::Bell),
                 Output::Started => self.happened.push(Happened::Started),
                 Output::Ended => self.happened.push(Happened::Ended),
             }

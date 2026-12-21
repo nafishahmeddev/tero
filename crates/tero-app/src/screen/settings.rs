@@ -205,7 +205,7 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
             }
         }
         Message::ModelName(m) => next.ai.set_model(m),
-        Message::ShellReports(on) => next.ai.shell_reports = on,
+        Message::ShellReports(on) => next.terminal.shell_reports = on,
         Message::PreviewCloud(on) => next.ai.preview_cloud = on,
         Message::Remember(on) => next.ai.remember = on,
         Message::Key(k) => {
@@ -360,16 +360,6 @@ fn ai_section<'a>(state: &'a State, set: &'a AiSettings, ai: Ai) -> Element<'a, 
     column![
         main,
         settings_group("Model", model_rows(state, set, ai)),
-        settings_group(
-            "Shell",
-            [setting_row(
-                "Shells report their commands",
-                Some(
-                    "How each command ended and its folder, for new sessions. Nothing is saved on the server.",
-                ),
-                switch(set.shell_reports, Message::ShellReports),
-            )],
-        ),
         settings_group("Privacy", privacy_rows(set, ai)),
     ]
     .spacing(tokens::form::GROUP_GAP)
@@ -806,6 +796,13 @@ fn general(settings: &Settings) -> Element<'_, Message> {
                 "Copy on select",
                 Some("Selected text goes to the clipboard right away."),
                 switch(t.copy_on_select, Message::CopyOnSelect),
+            ),
+            setting_row(
+                "Shells report their commands",
+                Some(
+                    "Where each command starts and how it ends, for tab activity and AI. For new sessions; nothing is saved on the server.",
+                ),
+                switch(t.shell_reports, Message::ShellReports),
             ),
             setting_row(
                 "Reconnect dropped connections by themselves",

@@ -491,6 +491,21 @@ impl Terminal {
         self.cells_to_cursor().map(|c| c.c).collect()
     }
 
+    /// The command its shell says is running, if one is: `Some(None)`
+    /// when the shell said one runs but not what. A shell that doesn't
+    /// report its commands never has one.
+    pub fn running(&self) -> Option<Option<&str>> {
+        self.watch.as_ref()?.running()
+    }
+
+    /// Whether a running command looks like it is asking something on
+    /// the cursor's line. A full-screen program never counts.
+    pub fn asks(&self) -> bool {
+        self.running().is_some()
+            && !self.full_screen()
+            && crate::guess::asks(&self.line_to_cursor())
+    }
+
     /// Whether the shell waits for a command.
     pub fn prompt(&self) -> Prompt {
         if self.full_screen() {

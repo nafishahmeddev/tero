@@ -518,17 +518,25 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe, by_default: bool) -> Element<'
         select(jumps, selected_jump, Message::Jump).width(Length::Fill),
     );
     let staying = form_section(
-        Some("When the connection drops"),
-        form_setting(
-            "Reconnect by itself",
-            Some(match form.reconnect {
-                None => "As in Settings until you change it.",
-                Some(_) => "Set for this host.",
-            }),
-            switch(form.reconnect.unwrap_or(by_default), move |on| {
-                Message::Reconnect { on, by_default }
-            }),
-        ),
+        Some("Session"),
+        column![
+            form_setting(
+                "Reconnect by itself",
+                Some(match form.reconnect {
+                    None => "As in Settings until you change it.",
+                    Some(_) => "Set for this host.",
+                }),
+                switch(form.reconnect.unwrap_or(by_default), move |on| {
+                    Message::Reconnect { on, by_default }
+                }),
+            ),
+            form_setting(
+                "Shell reports its commands",
+                Some("Turn off if this host's shell doesn't start properly."),
+                switch(!form.plain_shell, Message::ShellReports),
+            ),
+        ]
+        .spacing(tokens::form::FIELD_GAP),
     );
     let mut sections =
         column![address, general, ssh, jump, staying].spacing(tokens::form::GROUP_GAP);
@@ -542,21 +550,15 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe, by_default: bool) -> Element<'
     // What follows matters only to a host AI works with.
     if !never {
         let by_group = asks_in(Some(&form.group));
-        ai = ai
-            .push(form_setting(
-                "Ask before every run",
-                Some(if by_group {
-                    "On by itself for the Production group."
-                } else {
-                    "Otherwise only commands that can do harm ask."
-                }),
-                switch(form.ai_asks.unwrap_or(by_group), Message::AsksBeforeRun),
-            ))
-            .push(form_setting(
-                "Shell reports its commands",
-                Some("Turn off if this host's shell doesn't start properly."),
-                switch(!form.plain_shell, Message::ShellReports),
-            ));
+        ai = ai.push(form_setting(
+            "Ask before every run",
+            Some(if by_group {
+                "On by itself for the Production group."
+            } else {
+                "Otherwise only commands that can do harm ask."
+            }),
+            switch(form.ai_asks.unwrap_or(by_group), Message::AsksBeforeRun),
+        ));
     }
     sections = sections.push(form_section(Some("AI"), ai));
     if let Some(base) = form.base.as_ref().filter(|h| !h.tunnels.is_empty()) {

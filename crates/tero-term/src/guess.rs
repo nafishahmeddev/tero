@@ -27,6 +27,21 @@ pub(crate) fn typed(line: &str) -> Option<(&str, &str)> {
     (!command.is_empty()).then_some((&line[..from], command))
 }
 
+/// Whether `line`, up to the cursor, looks like a running command asking
+/// something: it ends in `?`, `:`, `]`, `)` or `>` (one space after may
+/// follow), or it speaks of a password, a passphrase or "(y/n)".
+pub(crate) fn asks(line: &str) -> bool {
+    let text = line.strip_suffix(' ').unwrap_or(line);
+    if text.trim().is_empty() || text.ends_with(' ') {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    text.ends_with(['?', ':', ']', ')', '>'])
+        || ["password", "passphrase", "(y/n)"]
+            .iter()
+            .any(|w| lower.contains(w))
+}
+
 /// Programs that print text others wrote: an error in it is not theirs.
 const SHOW_OTHERS: [&str; 18] = [
     "awk",
@@ -198,5 +213,47 @@ mod tests {
         // An error far above a long, fine end is history.
         let long = format!("permission denied\n{}", "ok\n".repeat(40));
         assert_eq!(error("make", &long), None);
+    }
+}
+
+#[cfg(test)]
+mod asks_tests {
+    use super::asks;
+
+    #[test]
+    fn a_line_that_asks_ends_as_a_question_does() {
+        for line in [
+            "Do you want to continue? [Y/n] ",
+            "Overwrite config.yml?",
+            "Username: ",
+            "Pick a number [1-3]",
+            "Proceed (yes/no)",
+            "mysql> ",
+        ] {
+            assert!(asks(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_speaks_of_a_secret_asks() {
+        assert!(asks("[sudo] Password for deploy"));
+        assert!(asks(
+            "Enter passphrase for key '/home/deploy/.ssh/id_ed25519'"
+        ));
+        assert!(asks("Delete everything (y/N)"));
+    }
+
+    #[test]
+    fn output_that_goes_on_does_not_ask() {
+        for line in [
+            "",
+            "   ",
+            "Downloading 45%",
+            "Building crate tero",
+            "ends in two spaces:  ",
+            "12:01 GET /health 200",
+        ] {
+            assert!(!asks(line), "{line:?}");
+        }
     }
 }
