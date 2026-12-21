@@ -6,6 +6,37 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
+"Stay connected": sessions that survive a dropped network or a sleeping Mac, and a terminal that tells you what happened while you looked away.
+
+### Added
+
+- **Reconnect by itself.** A lost connection is tried again, starting after 1 s and waiting up to 30 s between tries, for 15 minutes. Tero stops on a refused sign-in or when you press Stop. The terminal stays as it was, with a line at its foot showing the way to the server and where it broke. After a reconnect, a divider separates the old output from the new. After the computer sleeps, every connection is checked. Drops and returns go in the connection log. Turn it on or off in Settings › General or for each host.
+- **Tab activity.** A tab you aren't looking at shows the most pressing thing its sessions did: waiting for you, failed, rang, done, or new output. While a command runs, it shows a ring. Looking at the tab clears it.
+- **Notifications** (macOS) for a tab out of sight:
+  - a long command ends;
+  - a command waits for you;
+  - the bell rings, or a program sends a notification.
+
+  Clicking one brings its tab to the front. Choose which kinds in Settings › General, and turn them off for a host.
+- **Progress from programs** (OSC 9;4) fills the tab's ring and runs along the top of the pane.
+- **Highlighted words:** up to 32 words, in the scheme's red, yellow, green or blue, with an errors-and-warnings preset. A host can have its own list.
+- **Copy from programs** (OSC 52): for each host, Ask, Allow or Never. Programs can never read your clipboard, and more than 1 MB is refused.
+- **Links and paths:** hold ⌘ (Ctrl on Linux and Windows) to see where a link or path goes, and click to open it:
+  - web links in your browser;
+  - server paths in Files;
+  - local paths in your file manager.
+
+  The terminal's menu adds Open link and Copy link.
+- **The progressive keyboard protocol**, for programs that ask for it: every key and modifier can be told apart, including repeats and releases. Tero's own shortcuts still come first.
+- **Check for updates** in Settings › About. When on, Tero asks GitHub once a day. A newer version is announced once, and marks the Settings gear until you update. Nothing about you or your hosts is sent.
+
+### Changed
+
+- "Shells report their commands" moved to Settings › General: command marks no longer depend on AI.
+- Local macOS builds are signed with a lasting identity, so the keychain stops asking again after each rebuild.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
@@ -64,6 +95,7 @@ The first public version.
 - **Keyboard shortcuts** per platform, listed in Settings.
 - **Packages:** macOS (`.dmg`, `.zip`), Linux (`.deb`, `.tar.gz`) and Windows (installer `.exe`, `.zip`), built by GitHub Actions.
 
-[Unreleased]: https://github.com/nafishahmeddev/tero/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nafishahmeddev/tero/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/nafishahmeddev/tero/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/nafishahmeddev/tero/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/nafishahmeddev/tero/releases/tag/v0.1.0
