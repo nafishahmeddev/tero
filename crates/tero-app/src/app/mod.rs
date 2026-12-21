@@ -142,6 +142,10 @@ pub enum Message {
     WindowFocus(bool),
     /// Look whether a quiet running command is asking something.
     Quiet,
+    /// A notification about this session was clicked.
+    NotificationClicked(SessionId),
+    /// Whether the system lets Tero show notifications.
+    NotifyPermission(crate::platform::notify::Permission),
     Sftp(crate::screen::files::Message),
     SftpConnected(
         SessionId,
@@ -536,6 +540,7 @@ impl App {
             iced::event::listen_with(shortcuts::escape_taken),
             iced::system::theme_changes().map(Message::SystemTheme),
             iced::event::listen_with(watching::window_focus),
+            Subscription::run(watching::notification_clicks),
         ];
         if self.sessions.iter().any(|s| s.terminal.running().is_some()) {
             subs.push(time::every(watching::LOOK).map(|_| Message::Quiet));

@@ -1,6 +1,7 @@
 //! What the window needs from the operating system beyond iced.
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod notify;
 
 use iced::window;
 

@@ -58,6 +58,8 @@ pub struct Form {
     pub plain_shell: bool,
     /// See [`Host::reconnect`].
     pub reconnect: Option<bool>,
+    /// See [`Host::notify`].
+    pub notify: Option<bool>,
     pub id: Option<Uuid>,
     pub label: String,
     pub hostname: String,
@@ -102,6 +104,11 @@ pub enum Message {
         on: bool,
         by_default: bool,
     },
+    /// Whether its sessions raise notifications, and what Settings says.
+    Notify {
+        on: bool,
+        by_default: bool,
+    },
     /// Save a new host; `connect` opens a session to it too.
     Create {
         connect: bool,
@@ -143,6 +150,7 @@ impl Form {
             ai_asks: None,
             plain_shell: false,
             reconnect: None,
+            notify: None,
             id: None,
             label: String::new(),
             hostname: String::new(),
@@ -185,6 +193,7 @@ impl Form {
             ai_asks: h.ai_asks,
             plain_shell: h.plain_shell,
             reconnect: h.reconnect,
+            notify: h.notify,
         }
     }
 
@@ -236,6 +245,7 @@ impl Form {
         host.ai_asks = self.ai_asks;
         host.plain_shell = self.plain_shell;
         host.reconnect = self.reconnect;
+        host.notify = self.notify;
         Ok(host)
     }
 }
@@ -288,6 +298,7 @@ pub fn update(form: &mut Form, msg: Message) -> Action {
         // As Settings says is not a choice of its own: it follows when
         // Settings change.
         Message::Reconnect { on, by_default } => form.reconnect = (on != by_default).then_some(on),
+        Message::Notify { on, by_default } => form.notify = (on != by_default).then_some(on),
         Message::Look(edit) => edit.apply_to(&mut form.appearance),
         Message::Close => return Action::Close,
         Message::Menu(at) => {
@@ -341,11 +352,19 @@ pub struct LookContext<'a> {
     pub theme: &'a Theme,
 }
 
-/// `reconnects`: whether Settings has lost connections tried again.
+/// What Settings says, for the switches that follow it until changed.
+#[derive(Debug, Clone, Copy)]
+pub struct Defaults {
+    /// Lost connections are tried again.
+    pub reconnects: bool,
+    /// Some kind of notification is on.
+    pub notifies: bool,
+}
+
 pub fn view<'a>(
     form: &'a Form,
     safe: &'a Safe,
-    reconnects: bool,
+    defaults: Defaults,
     lx: LookContext<'a>,
 ) -> Element<'a, Message> {
     let pages = segmented(
@@ -357,7 +376,7 @@ pub fn view<'a>(
         Message::Page,
     );
     let body: Element<'a, Message> = match form.page {
-        Page::Connection => connection(form, safe, reconnects),
+        Page::Connection => connection(form, safe, defaults),
         Page::Appearance => appearance::full(
             appearance::Look {
                 effective: tero_core::appearance::resolve(lx.below, [&form.appearance]),
@@ -409,7 +428,7 @@ pub fn view<'a>(
 }
 
 /// Where the host is, what it is called, and how to sign in.
-fn connection<'a>(form: &'a Form, safe: &'a Safe, by_default: bool) -> Element<'a, Message> {
+fn connection<'a>(form: &'a Form, safe: &'a Safe, defaults: Defaults) -> Element<'a, Message> {
     let identities: Vec<Choice> = safe
         .identities
         .iter()
@@ -522,12 +541,22 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe, by_default: bool) -> Element<'
         column![
             form_setting(
                 "Reconnect by itself",
-                Some(match form.reconnect {
-                    None => "As in Settings until you change it.",
-                    Some(_) => "Set for this host.",
+                Some(follows(form.reconnect)),
+                switch(form.reconnect.unwrap_or(defaults.reconnects), move |on| {
+                    Message::Reconnect {
+                        on,
+                        by_default: defaults.reconnects,
+                    }
                 }),
-                switch(form.reconnect.unwrap_or(by_default), move |on| {
-                    Message::Reconnect { on, by_default }
+            ),
+            form_setting(
+                "Notifications",
+                Some(follows(form.notify)),
+                switch(form.notify.unwrap_or(defaults.notifies), move |on| {
+                    Message::Notify {
+                        on,
+                        by_default: defaults.notifies,
+                    }
                 }),
             ),
             form_setting(
@@ -568,6 +597,14 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe, by_default: bool) -> Element<'
         ));
     }
     sections.into()
+}
+
+/// Under a switch that follows Settings until changed.
+fn follows(set: Option<bool>) -> &'static str {
+    match set {
+        None => "As in Settings until you change it.",
+        Some(_) => "Set for this host.",
+    }
 }
 
 #[cfg(test)]
@@ -632,5 +669,22 @@ mod tests {
         );
         assert_eq!(h.reconnect, None);
         assert!(!h.reconnects(false));
+    }
+
+    #[test]
+    fn notifications_follow_settings_until_set_for_the_host() {
+        let mut form = Form::edit(&Host::new("web", "10.0.0.1", "deploy"));
+        let kept = |form: &mut Form, on| match update(
+            form,
+            Message::Notify {
+                on,
+                by_default: true,
+            },
+        ) {
+            Action::Changed(h) => h.notify,
+            _ => panic!("not kept"),
+        };
+        assert_eq!(kept(&mut form, false), Some(false));
+        assert_eq!(kept(&mut form, true), None);
     }
 }

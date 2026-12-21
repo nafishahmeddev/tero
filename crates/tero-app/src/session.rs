@@ -127,7 +127,7 @@ pub enum Message {
 }
 
 /// What a session's shell did, for the app to act on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Happened {
     /// A command started.
     Started,
@@ -135,6 +135,8 @@ pub enum Happened {
     Ended,
     /// The bell rang.
     Bell,
+    /// A program asks for a notification.
+    Notify { title: Option<String>, body: String },
 }
 
 /// A text-size change for one session.
@@ -217,6 +219,10 @@ pub struct Session {
     pub marks: crate::activity::Marks,
     /// When its shell last sent output.
     pub last_output: Instant,
+    /// When the command running now started.
+    pub command_started: Option<Instant>,
+    /// The pace of its notifications.
+    pub notify_gate: crate::notify::Gate,
 }
 
 impl Session {
@@ -256,6 +262,8 @@ impl Session {
             away_since: None,
             marks: crate::activity::Marks::default(),
             last_output: Instant::now(),
+            command_started: None,
+            notify_gate: crate::notify::Gate::default(),
         }
     }
 
@@ -308,6 +316,7 @@ impl Session {
     /// The connection was lost at `at`: tries begin, the terminal stays.
     pub fn go_away(&mut self, lost: Lost, at: Instant) {
         self.link = None;
+        self.terminal.clear_progress();
         self.status = Status::Away(Away::new(lost, at));
     }
 
@@ -350,6 +359,9 @@ impl Session {
                 Output::Write(b) => self.send(b),
                 Output::Title(t) => self.title = (!t.is_empty()).then_some(t),
                 Output::Bell => self.happened.push(Happened::Bell),
+                Output::Notify { title, body } => {
+                    self.happened.push(Happened::Notify { title, body })
+                }
                 Output::Started => self.happened.push(Happened::Started),
                 Output::Ended => self.happened.push(Happened::Ended),
             }

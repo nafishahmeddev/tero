@@ -369,6 +369,9 @@ impl App {
         );
         match settings::update(&mut self.preferences, &self.settings, msg) {
             settings::Action::None => {}
+            settings::Action::NotificationSettings => {
+                crate::platform::notify::open_settings();
+            }
             settings::Action::Changed(next) => {
                 let forget = self.settings.ai.remember && !next.ai.remember;
                 self.apply_settings(next);
@@ -379,6 +382,11 @@ impl App {
             }
             settings::Action::Ai(a) => return self.on_ai_setting(a),
             settings::Action::Safe(m) => return self.on_safe(m),
+        }
+        // General says whether the system has notifications off for Tero.
+        if looks && self.preferences.open && self.preferences.section == settings::Section::General
+        {
+            return self.check_notifications();
         }
         // The AI section says whether the model is ready.
         if looks && self.preferences.open && self.preferences.section == settings::Section::Ai {

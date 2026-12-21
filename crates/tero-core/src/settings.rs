@@ -199,8 +199,32 @@ pub struct Settings {
     pub appearance: Appearance,
     pub terminal: TerminalSettings,
     pub ai: AiSettings,
+    /// When a system notification is raised.
+    pub notify: NotifySettings,
     /// Every safe this computer knows, and the one open last.
     pub shelf: crate::safe::shelf::Shelf,
+}
+
+/// What raises a system notification, for a tab out of sight.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifySettings {
+    /// A command that ran 10 s or more ended.
+    pub long_commands: bool,
+    /// A command is waiting for you.
+    pub waiting: bool,
+    /// The bell rang, or a program sent a notification.
+    pub bell: bool,
+}
+
+impl Default for NotifySettings {
+    fn default() -> Self {
+        Self {
+            long_commands: true,
+            waiting: true,
+            bell: true,
+        }
+    }
 }
 
 impl Settings {
@@ -319,6 +343,10 @@ mod tests {
                     ..TerminalLook::default()
                 },
                 ..TerminalSettings::default()
+            },
+            notify: NotifySettings {
+                waiting: false,
+                ..NotifySettings::default()
             },
             ai: AiSettings {
                 enabled: true,

@@ -1338,7 +1338,7 @@ impl App {
             match h {
                 Happened::Started => self.take_hint(id),
                 Happened::Ended => follows.push(self.command_ended(id)),
-                Happened::Bell => {}
+                Happened::Bell | Happened::Notify { .. } => {}
             }
         }
         self.advance(id);

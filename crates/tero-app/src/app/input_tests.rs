@@ -2529,4 +2529,50 @@ mod watching {
         prints(&mut f, b, "y\r\nUnpacking…\r\n");
         assert_eq!(mark(&f, b), Some(Activity::NewOutput));
     }
+
+    /// Whether session `s` raised a notification just now: its pace
+    /// then holds back the next.
+    fn notified(f: &mut Fixture, s: SessionId) -> bool {
+        let x = f.app.session_mut(s).expect("session");
+        !x.notify_gate
+            .clone()
+            .pass(crate::notify::Kind::Waiting, std::time::Instant::now())
+    }
+
+    fn long_command(f: &mut Fixture, s: SessionId) {
+        prints(f, s, &format!("{PROMPT}make build\r\n\x1b]133;C\x07"));
+        if let Some(x) = f.app.session_mut(s) {
+            x.command_started = x
+                .command_started
+                .map(|t| t - crate::notify::LONG - std::time::Duration::from_secs(1));
+        }
+        prints(f, s, "done\r\n\x1b]133;D;0\x07");
+    }
+
+    #[test]
+    fn a_long_command_behind_another_tab_raises_a_notification() {
+        let (mut f, (_, a), (_, b)) = two_tabs("notify-long");
+        long_command(&mut f, a);
+        assert!(notified(&mut f, a));
+        // The tab in front, with Tero in front, never does.
+        long_command(&mut f, b);
+        assert!(!notified(&mut f, b));
+    }
+
+    #[test]
+    fn a_short_command_or_a_kind_turned_off_raises_none() {
+        let (mut f, (_, a), _) = two_tabs("notify-off");
+        prints(
+            &mut f,
+            a,
+            &format!("{PROMPT}ls\r\n\x1b]133;C\x07a b\r\n\x1b]133;D;0\x07"),
+        );
+        assert!(!notified(&mut f, a));
+        f.app.settings.notify.long_commands = false;
+        long_command(&mut f, a);
+        assert!(!notified(&mut f, a));
+        // A program's own notification follows the bell's switch.
+        prints(&mut f, a, "\x1b]9;Backup finished\x07");
+        assert!(notified(&mut f, a));
+    }
 }

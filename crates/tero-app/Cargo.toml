@@ -32,7 +32,11 @@ tokio = { version = "1", features = ["macros", "rt"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The same AppKit bindings winit uses: a 52 pt title bar (see platform/macos.rs).
 objc2-app-kit = { version = "0.2", features = ["NSView", "NSWindow", "NSResponder", "NSToolbar", "NSAccessibility", "NSWorkspace"] }
-objc2-foundation = { version = "0.2", features = ["NSString", "NSUserDefaults"] }
+objc2-foundation = { version = "0.2", features = ["NSString", "NSUserDefaults", "NSBundle", "NSError", "NSObject"] }
+# System notifications (platform/notify.rs), from the same family.
+objc2 = "0.5"
+block2 = "0.5"
+objc2-user-notifications = { version = "0.2", features = ["block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

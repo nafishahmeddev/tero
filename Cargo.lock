@@ -4757,9 +4757,12 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "block2",
  "iced",
+ "objc2 0.5.3",
  "objc2-app-kit",
  "objc2-foundation 0.2.2",
+ "objc2-user-notifications",
  "png",
  "tero-ai",
  "tero-core",

@@ -498,6 +498,18 @@ impl Terminal {
         self.watch.as_ref()?.running()
     }
 
+    /// What a running program last said of its progress.
+    pub fn progress(&self) -> Option<crate::Progress> {
+        self.watch.as_ref()?.progress
+    }
+
+    /// Forget what a program said of its progress (its connection went).
+    pub fn clear_progress(&mut self) {
+        if let Some(w) = &mut self.watch {
+            w.progress = None;
+        }
+    }
+
     /// Whether a running command looks like it is asking something on
     /// the cursor's line. A full-screen program never counts.
     pub fn asks(&self) -> bool {

@@ -15,6 +15,7 @@ mod icon;
 mod keymap;
 mod look;
 mod net;
+mod notify;
 mod platform;
 mod screen;
 mod session;

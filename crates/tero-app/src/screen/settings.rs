@@ -4,6 +4,7 @@ use super::appearance;
 use crate::app::{AiKey, AiTest, SafeForm, SafeMessage};
 use crate::assist;
 use crate::look::LookEdit;
+use crate::platform::notify::Permission;
 use iced::alignment;
 use iced::widget::{column, container, row};
 use std::fmt;
@@ -11,10 +12,11 @@ use tero_ai::provider::address::BadAddress;
 use tero_ai::provider::{HAS_SYSTEM_MODEL, Unready};
 use tero_ai::{Availability, ProviderKind};
 use tero_core::safe::shelf::Shelf;
-use tero_core::settings::{AiSettings, Appearance, Settings, TerminalSettings};
+use tero_core::settings::{AiSettings, Appearance, NotifySettings, Settings, TerminalSettings};
 use tero_ui::components::{
-    Button, Destination, DialogSection, Size, TextField, badge, button_row, keycaps, large_dialog,
-    segmented, select, setting_row, setting_row_text, settings_group, status, switch, typography,
+    Activity, Button, Destination, DialogSection, Size, TextField, activity, badge, button_row,
+    keycaps, large_dialog, marked_setting_row, segmented, select, setting_row, setting_row_text,
+    settings_group, status, switch, typography,
 };
 use tero_ui::style::text::Class as TextClass;
 use tero_ui::{Element, Icon, Theme, Tone, tokens};
@@ -92,6 +94,8 @@ pub struct State {
     /// The API key being typed. It leaves here only for the keychain.
     key: String,
     key_shown: bool,
+    /// Whether the system lets Tero show notifications, once asked.
+    pub notify: Option<Permission>,
 }
 
 impl State {
@@ -114,6 +118,10 @@ pub enum Message {
     CopyOnSelect(bool),
     /// Try lost connections again by themselves.
     Reconnect(bool),
+    /// What raises a notification.
+    Notify(NotifySettings),
+    /// Open the system's settings for Tero's notifications.
+    NotificationSettings,
     /// Switch AI on or off.
     Assist(bool),
     /// The model AI uses.
@@ -149,6 +157,8 @@ pub enum AiAction {
 
 pub enum Action {
     None,
+    /// Open the system's settings for Tero's notifications.
+    NotificationSettings,
     /// For the safes: the dialog closes first when a form opens beside it.
     Safe(SafeMessage),
     Ai(AiAction),
@@ -194,6 +204,8 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
         Message::Scrollback(Scrollback(n)) => next.terminal.scrollback = n,
         Message::CopyOnSelect(on) => next.terminal.copy_on_select = on,
         Message::Reconnect(on) => next.terminal.reconnect = on,
+        Message::Notify(n) => next.notify = n,
+        Message::NotificationSettings => return Action::NotificationSettings,
         Message::Assist(on) => next.ai.enabled = on,
         Message::Provider(p) => {
             state.drop_key();
@@ -266,7 +278,7 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let section = state.section;
     let body = match section {
-        Section::General => general(settings),
+        Section::General => general(settings, state.notify),
         Section::Terminal => appearance::full(
             appearance::Look {
                 effective: settings.terminal.look.clone(),
@@ -777,7 +789,51 @@ const CREDITS: &[(&str, &str)] = &[
     ("iTerm2 colour schemes", "MIT License"),
 ];
 
-fn general(settings: &Settings) -> Element<'_, Message> {
+/// Settings › General › Notify me when: three kinds, each led by the tab
+/// mark it goes with; when the system has them off for Tero, a way there
+/// first.
+fn notify_group(n: &NotifySettings, permission: Option<Permission>) -> Element<'_, Message> {
+    let set = |change: fn(&mut NotifySettings, bool)| {
+        let n = n.clone();
+        move |on| {
+            let mut next = n.clone();
+            change(&mut next, on);
+            Message::Notify(next)
+        }
+    };
+    let off = (permission == Some(Permission::Denied)).then(|| {
+        setting_row(
+            "Notifications are off for Tero in System Settings",
+            None,
+            Button::secondary("Open System Settings")
+                .size(Size::Sm)
+                .on_press(Message::NotificationSettings),
+        )
+    });
+    let rows = off.into_iter().chain([
+        marked_setting_row(
+            activity(Activity::Done),
+            "A long command ends",
+            Some("After 10 seconds or more."),
+            switch(n.long_commands, set(|n, on| n.long_commands = on)),
+        ),
+        marked_setting_row(
+            activity(Activity::Waiting),
+            "A command is waiting for me",
+            None,
+            switch(n.waiting, set(|n, on| n.waiting = on)),
+        ),
+        marked_setting_row(
+            activity(Activity::Rang),
+            "A program rings the bell, or sends a notification",
+            None,
+            switch(n.bell, set(|n, on| n.bell = on)),
+        ),
+    ]);
+    settings_group("Notify me when", rows)
+}
+
+fn general(settings: &Settings, permission: Option<Permission>) -> Element<'_, Message> {
     let t = &settings.terminal;
     let sessions = settings_group(
         "Sessions",
@@ -821,7 +877,7 @@ fn general(settings: &Settings) -> Element<'_, Message> {
     .spacing(tokens::space::MD)
     .align_y(alignment::Vertical::Center);
 
-    column![sessions, reset]
+    column![sessions, notify_group(&settings.notify, permission), reset]
         .spacing(tokens::form::GROUP_GAP)
         .into()
 }

@@ -26,8 +26,8 @@ use tero_ui::components::{
     TextField, TileSize, button_row, centered_scroll, challenge_card, check, chrome_toggle,
     chrome_unavailable, code_block, empty_state, field_row, field_rows, form_card, host_key_card,
     pane_frame, pane_header, pane_switcher, panel_disclosure, panel_section, panel_title,
-    quiet_tile, rail_color, route, route_line, scroll, search_field, secret_card, session_bar,
-    session_divider, side_panel, status, steps, tile, tip, typography,
+    progress_line, quiet_tile, rail_color, route, route_line, scroll, search_field, secret_card,
+    session_bar, session_divider, side_panel, status, steps, tile, tip, typography,
 };
 use tero_ui::drag::{self, Zone, Zones};
 use tero_ui::style::{button::Class as Btn, container::Class as Box_, text::Class as TextClass};
@@ -283,7 +283,7 @@ fn tab_activity(w: &Workspace, sessions: &[Session]) -> Option<Activity> {
     let marks = w
         .sessions()
         .filter_map(|id| sessions.iter().find(|s| s.id == id))
-        .filter_map(|s| s.marks.shown(s.terminal.running().map(|_| None)));
+        .filter_map(|s| s.marks.shown(crate::activity::running(&s.terminal)));
     Activity::first(marks)
 }
 
@@ -530,9 +530,17 @@ fn pane_body<'a>(
                         .align_x(alignment::Horizontal::Right)
                         .align_y(alignment::Vertical::Bottom)
                 });
-            let term: Element<'a, Message> = match over {
-                Some(o) => iced::widget::stack![view, o].into(),
-                None => view.into(),
+            // A program's progress runs along the pane's top.
+            let line = s.terminal.progress().map(|p| {
+                container(progress_line(crate::activity::progress(p)))
+                    .padding([0.0, tokens::radius::LG])
+                    .width(Length::Fill)
+            });
+            let term: Element<'a, Message> = match (over, line) {
+                (Some(o), Some(l)) => iced::widget::stack![view, l, o].into(),
+                (Some(o), None) => iced::widget::stack![view, o].into(),
+                (None, Some(l)) => iced::widget::stack![view, l].into(),
+                (None, None) => view.into(),
             };
             let body: Element<'a, Message> = match foot(s, cx, asked) {
                 Some(f) => column![container(term).height(Length::Fill), f].into(),
@@ -1231,6 +1239,12 @@ fn session_facts<'a>(s: &'a Session) -> Element<'a, Message> {
     let mut facts = vec![field_row("State", status(label, tone))];
     if let Status::Away(a) = &s.status {
         facts.push(field_row("Lost", typography::small(a.lost.words())));
+    }
+    if let Some(p) = s.terminal.progress() {
+        facts.push(field_row(
+            "Progress",
+            typography::small(crate::activity::progress(p).words()),
+        ));
     }
     if let Some(t) = &s.title {
         facts.push(field_row(

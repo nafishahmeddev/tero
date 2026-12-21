@@ -421,7 +421,13 @@ impl App {
             editor::view(
                 form,
                 &self.safe,
-                self.settings.terminal.reconnect,
+                editor::Defaults {
+                    reconnects: self.settings.terminal.reconnect,
+                    notifies: {
+                        let n = &self.settings.notify;
+                        n.long_commands || n.waiting || n.bell
+                    },
+                },
                 editor::LookContext {
                     below: &self.settings.terminal.look,
                     installed: &self.installed_fonts,

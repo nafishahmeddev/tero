@@ -1,6 +1,7 @@
 //! Commands as the shell reports them: OSC 133 marks say where a prompt
 //! starts (`A`) and ends (`B`), a command starts (`C`) and how it ended
-//! (`D;status`); OSC 7 says the folder. [`Watch`] follows them to know
+//! (`D;status`); OSC 7 says the folder. Programs report progress with
+//! OSC 9;4 and raise notifications with OSC 9 and OSC 777;notify. [`Watch`] follows them to know
 //! what ran last, what it printed and whether it failed. For a shell
 //! that sends none, it goes by the screen ([`guess`](crate::guess)). It
 //! exists only while something asks for it
@@ -57,6 +58,39 @@ pub(crate) enum Mark {
     Ended(Option<i32>),
     /// The folder the shell is in.
     Folder(String),
+    /// A program's progress (OSC 9;4); `None` removes it.
+    Progress(Option<Progress>),
+    /// A program asks for a notification (OSC 9, OSC 777;notify).
+    Notify { title: Option<String>, body: String },
+}
+
+/// How far a program says it is (OSC 9;4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// This much of 100 done.
+    Value(u8),
+    /// It failed, at this much if it said.
+    Error(Option<u8>),
+    /// Working, no amount.
+    Busy,
+    /// Paused at this much.
+    Paused(u8),
+}
+
+/// The progress an OSC 9;4 state and value say: `None` to remove it,
+/// `Some(None)` for a state Tero doesn't know (ignored).
+fn progress(state: &str, value: Option<&str>) -> Option<Option<Progress>> {
+    let amount = value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|v| v.min(100) as u8);
+    Some(match state.trim() {
+        "0" => None,
+        "1" => Some(Progress::Value(amount.unwrap_or(0))),
+        "2" => Some(Progress::Error(amount)),
+        "3" => Some(Progress::Busy),
+        "4" => Some(Progress::Paused(amount.unwrap_or(0))),
+        _ => return None,
+    })
 }
 
 /// Finds marks in the shell's bytes, across however they are cut up.
@@ -141,6 +175,31 @@ fn read(body: &[u8]) -> Option<Mark> {
     let body = std::str::from_utf8(body).ok()?;
     if let Some(url) = body.strip_prefix("7;file://") {
         return percent_decoded(&url[url.find('/')?..]).map(Mark::Folder);
+    }
+    if let Some(rest) = body.strip_prefix("9;") {
+        // "9;4;state;value" is progress; "9;<number>;…" is another
+        // program command, ignored; anything else is a notification.
+        if let Some(p) = rest.strip_prefix("4;") {
+            let mut p = p.split(';');
+            return progress(p.next()?, p.next()).map(Mark::Progress);
+        }
+        let first = rest.split(';').next().unwrap_or_default();
+        if rest.contains(';') && first.parse::<u32>().is_ok() {
+            return None;
+        }
+        let body = rest.trim();
+        return (!body.is_empty()).then(|| Mark::Notify {
+            title: None,
+            body: body.to_owned(),
+        });
+    }
+    if let Some(rest) = body.strip_prefix("777;notify;") {
+        let (title, text) = rest.split_once(';').unwrap_or((rest, ""));
+        let (title, text) = (title.trim(), text.trim());
+        return (!title.is_empty() || !text.is_empty()).then(|| Mark::Notify {
+            title: (!title.is_empty()).then(|| title.to_owned()),
+            body: text.to_owned(),
+        });
     }
     let mut parts = body.split(';');
     if parts.next()? != "133" {
@@ -267,6 +326,8 @@ pub(crate) struct Watch {
     /// The last commands that ended, oldest first.
     pub ran: VecDeque<Ran>,
     count: u64,
+    /// What a running program last said of its progress.
+    pub progress: Option<Progress>,
 }
 
 /// `command` as Return found it, with what of it was still to be echoed.
@@ -313,13 +374,21 @@ impl Watch {
 
     /// A mark was reached, with the cursor at `column` of `columns`.
     pub fn reached(&mut self, mark: Mark, column: usize, columns: usize) -> Option<Output> {
-        if let Mark::Folder(f) = mark {
-            self.folder = Some(f);
-            return None;
+        match mark {
+            Mark::Folder(f) => {
+                self.folder = Some(f);
+                return None;
+            }
+            Mark::Progress(p) => {
+                self.progress = p;
+                return None;
+            }
+            Mark::Notify { title, body } => return Some(Output::Notify { title, body }),
+            _ => {}
         }
         self.reports = true;
         match mark {
-            Mark::Folder(_) => None,
+            Mark::Folder(_) | Mark::Progress(_) | Mark::Notify { .. } => None,
             Mark::Prompt => {
                 self.stage = Stage::Prompting(0);
                 None
@@ -366,6 +435,7 @@ impl Watch {
     }
 
     fn end(&mut self, exit: Option<i32>) -> Option<Output> {
+        self.progress = None;
         // An end with no start is a prompt drawn again.
         if !matches!(self.stage, Stage::Running { .. }) {
             return None;
@@ -520,6 +590,58 @@ mod tests {
 
     fn run(t: &mut Terminal, typed: &str, output: &str, end: &str) {
         t.feed(format!("{PROMPT}{typed}\r\n\x1b]133;C\x07{output}\x1b]133;D{end}\x07").as_bytes());
+    }
+
+    #[test]
+    fn programs_report_progress_until_it_is_removed_or_they_end() {
+        let mut t = watched();
+        t.feed(format!("{PROMPT}cargo build\r\n\x1b]133;C\x07").as_bytes());
+        t.feed(b"\x1b]9;4;1;45\x07");
+        assert_eq!(t.progress(), Some(Progress::Value(45)));
+        t.feed(b"\x1b]9;4;1;250\x1b\\");
+        assert_eq!(t.progress(), Some(Progress::Value(100)), "over 100 is 100");
+        t.feed(b"\x1b]9;4;2\x07");
+        assert_eq!(t.progress(), Some(Progress::Error(None)));
+        t.feed(b"\x1b]9;4;4;20\x07");
+        assert_eq!(t.progress(), Some(Progress::Paused(20)));
+        t.feed(b"\x1b]9;4;3\x07");
+        assert_eq!(t.progress(), Some(Progress::Busy));
+        t.feed(b"\x1b]9;4;7;1\x07");
+        assert_eq!(
+            t.progress(),
+            Some(Progress::Busy),
+            "an unknown state is ignored"
+        );
+        t.feed(b"\x1b]9;4;0\x07");
+        assert_eq!(t.progress(), None);
+        t.feed(b"\x1b]9;4;1;10\x07");
+        t.feed(b"\x1b]133;D;0\x07");
+        assert_eq!(t.progress(), None, "it clears when the command ends");
+        t.feed(b"\x1b]9;4;1;10\x07");
+        t.clear_progress();
+        assert_eq!(t.progress(), None);
+    }
+
+    #[test]
+    fn programs_ask_for_notifications_in_two_ways() {
+        let mut t = watched();
+        assert_eq!(
+            t.feed(b"\x1b]9;Build finished\x07"),
+            [Output::Notify {
+                title: None,
+                body: "Build finished".into()
+            }]
+        );
+        assert_eq!(
+            t.feed(b"\x1b]777;notify;Deploy;All 12 hosts updated\x1b\\"),
+            [Output::Notify {
+                title: Some("Deploy".into()),
+                body: "All 12 hosts updated".into()
+            }]
+        );
+        // OSC 9 with a number and ';' is another program command.
+        assert!(t.feed(b"\x1b]9;1;300\x07").is_empty());
+        assert!(t.feed(b"\x1b]9;   \x07").is_empty());
     }
 
     #[test]

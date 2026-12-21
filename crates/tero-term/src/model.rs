@@ -52,6 +52,8 @@ pub enum Output {
     Started,
     /// It ended: the last of [`Terminal::ran`].
     Ended,
+    /// A program asks for a notification.
+    Notify { title: Option<String>, body: String },
 }
 
 /// How a selection grows from where the pointer went down.

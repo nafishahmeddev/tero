@@ -48,6 +48,10 @@ pub struct Host {
     /// Settings).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconnect: Option<bool>,
+    /// Whether its sessions raise system notifications (`None`: as in
+    /// Settings, kind by kind).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
 }
 
 /// The group whose hosts ask before every run unless told otherwise.
@@ -89,6 +93,7 @@ impl Host {
             ai_asks: None,
             plain_shell: false,
             reconnect: None,
+            notify: None,
         }
     }
 

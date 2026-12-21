@@ -3,6 +3,7 @@
 //! sight" is its tab not in front, or Tero not the app in front; looking
 //! at it clears what happened.
 use std::time::Duration;
+use tero_term::Terminal;
 use tero_ui::components::{Activity, Progress};
 
 /// How long a running command must be quiet before a line that asks is
@@ -69,6 +70,23 @@ impl Marks {
     }
 }
 
+/// A program's progress as the design system draws it.
+pub fn progress(p: tero_term::Progress) -> Progress {
+    match p {
+        tero_term::Progress::Value(n) => Progress::Value(n),
+        tero_term::Progress::Error(n) => Progress::Error(n),
+        tero_term::Progress::Busy => Progress::Busy,
+        tero_term::Progress::Paused(n) => Progress::Paused(n),
+    }
+}
+
+/// What runs in `t`, for its ring: a command the shell reported, or a
+/// program reporting progress; with that progress if there is one.
+pub fn running(t: &Terminal) -> Option<Option<Progress>> {
+    let shown = t.progress().map(progress);
+    (t.running().is_some() || shown.is_some()).then_some(shown)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +136,17 @@ mod tests {
             m.shown(Some(Some(Progress::Value(64)))),
             Some(Activity::Running(Some(Progress::Value(64))))
         );
+    }
+
+    #[test]
+    fn a_program_reporting_progress_runs_even_without_command_marks() {
+        let mut t = Terminal::new(40, 6, tero_term::Options::default());
+        t.watch(true);
+        assert_eq!(running(&t), None);
+        t.feed(b"\x1b]9;4;1;64\x07");
+        assert_eq!(running(&t), Some(Some(Progress::Value(64))));
+        t.feed(b"\x1b]9;4;0\x07");
+        assert_eq!(running(&t), None);
     }
 
     #[test]
