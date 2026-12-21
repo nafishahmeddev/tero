@@ -374,7 +374,7 @@ impl App {
             }
             settings::Action::Changed(next) => {
                 let forget = self.settings.ai.remember && !next.ai.remember;
-                self.apply_settings(next);
+                self.apply_settings(*next);
                 if forget {
                     // What was kept goes at once, not with the next save.
                     self.save();

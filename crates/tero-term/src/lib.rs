@@ -13,6 +13,7 @@ mod blocks;
 mod colors;
 mod flow;
 mod guess;
+mod highlight;
 mod input;
 mod marks;
 mod model;
@@ -20,6 +21,7 @@ mod prompt;
 mod view;
 
 pub use blocks::{BlockId, Rail};
+pub use highlight::Highlights;
 pub use marks::{Progress, Prompt, Ran};
 pub use model::{Cursor, Options, Output, Select, SelectKind, Terminal};
 pub use prompt::PromptLine;

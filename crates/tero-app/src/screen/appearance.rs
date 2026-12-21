@@ -6,11 +6,13 @@ use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row};
 use iced::{Length, alignment};
 use std::fmt;
-use tero_core::appearance::{CursorStyle, Field, LookOverride, TerminalLook};
+use tero_core::appearance::{
+    self as kept, CursorStyle, Field, HIGHLIGHTS_MAX, Highlight, LookOverride, TerminalLook,
+};
 use tero_ui::components::{
-    Button, PreviewLine, Size, ThemeRow, ThemeSwatch, compact_setting_row, field_row, field_rows,
-    segmented, select, setting_row, settings_group, stepper, swatch_grid, terminal_preview_styled,
-    tip, typography,
+    Button, Hue, PreviewLine, Size, TextField, ThemeRow, ThemeSwatch, compact_setting_row,
+    field_row, field_rows, highlight_list, segmented, select, setting_row, settings_group, stepper,
+    swatch_grid, terminal_preview_styled, tip, typography,
 };
 use tero_ui::theme::{TerminalStyle, schemes};
 use tero_ui::{Element, Icon, Theme, fonts, tokens};
@@ -30,6 +32,8 @@ pub struct Look<'a> {
     /// How the schemes are picked: as many swatches per row as fit the
     /// place the editor sits in, or a list where room is narrow.
     pub picker: Picker,
+    /// The word being typed into Highlight words.
+    pub word: &'a str,
 }
 
 /// How an editor shows the schemes to pick from.
@@ -169,10 +173,12 @@ pub fn swatches<'a, M: Clone + 'a>(
     )
 }
 
-/// The whole editor: swatches, a live preview and the text settings.
+/// The whole editor: swatches, a live preview, the text settings and
+/// the words to highlight. `on_word` is told the word being typed.
 pub fn full<'a, M: Clone + 'a>(
     cx: Look<'a>,
     on: impl Fn(LookEdit) -> M + Clone + 'a,
+    on_word: impl Fn(String) -> M + 'a,
 ) -> Element<'a, M> {
     let picker = match cx.picker {
         Picker::Swatches(_) => swatches(&cx, &on),
@@ -191,9 +197,86 @@ pub fn full<'a, M: Clone + 'a>(
     ]
     .spacing(tokens::space::SM);
 
-    column![schemes_block, preview, text]
+    let words = settings_group("Highlight words", [highlight_words(&cx, &on, on_word)]);
+
+    column![schemes_block, preview, text, words]
         .spacing(tokens::space::XL)
         .into()
+}
+
+/// The list as it will look, in the scheme's colours, then a field to
+/// add a word and the errors-and-warnings preset while it isn't all there.
+fn highlight_words<'a, M: Clone + 'a>(
+    cx: &Look<'a>,
+    on: &(impl Fn(LookEdit) -> M + Clone + 'a),
+    on_word: impl Fn(String) -> M + 'a,
+) -> Element<'a, M> {
+    let list = cx.effective.highlights.clone();
+    let set = {
+        let on = on.clone();
+        move |next: Vec<Highlight>| on(LookEdit::Highlights(next))
+    };
+    let mut body = column![].spacing(tokens::form::FIELD_GAP);
+    if !list.is_empty() {
+        let shown: Vec<(String, Hue)> = list
+            .iter()
+            .map(|h| (h.word.clone(), look::hue(h.hue)))
+            .collect();
+        let (on_hue, on_remove) = (set.clone(), set.clone());
+        let (hues, rest) = (list.clone(), list.clone());
+        body = body.push(highlight_list(
+            &cx.style().colors,
+            shown,
+            move |i, hue| {
+                let mut next = hues.clone();
+                if let Some(h) = next.get_mut(i) {
+                    h.hue = look::kept_hue(hue);
+                }
+                on_hue(next)
+            },
+            move |i| {
+                let mut next = rest.clone();
+                if i < next.len() {
+                    next.remove(i);
+                }
+                on_remove(next)
+            },
+        ));
+    }
+    let full = list.len() >= HIGHLIGHTS_MAX;
+    let added = kept::with_highlights(&list, &[Highlight::new(cx.word, kept::Hue::default())]);
+    let field = TextField::new("Add a word", cx.word)
+        .on_input_maybe((!full).then_some(on_word))
+        .on_submit_maybe((added.len() > list.len()).then(|| set(added)));
+    let preset = kept::errors_and_warnings();
+    let mut add = row![container(field).width(Length::Fill)]
+        .spacing(tokens::space::SM)
+        .align_y(alignment::Vertical::Center);
+    if !kept::has_all(&list, &preset) {
+        let with = kept::with_highlights(&list, &preset);
+        add = add.push(
+            Button::ghost("Add errors and warnings")
+                .on_press_maybe((with.len() > list.len()).then(|| set(with))),
+        );
+    }
+    body = body.push(add).push(typography::small(if full {
+        "32 words at most."
+    } else {
+        "Whole words, any case, in the scheme's own colours."
+    }));
+    let mut out = row![body]
+        .spacing(tokens::space::XS)
+        .align_y(alignment::Vertical::Top);
+    if cx.sets(Field::Highlights) {
+        out = out.push(tip(
+            Button::icon_only(Icon::Reset)
+                .size(Size::Sm)
+                .on_press(on(LookEdit::Reset(Field::Highlights))),
+            "Use the default",
+            Position::Top,
+        ));
+    }
+    container(out).padding(tokens::inset::SETTING_ROW).into()
 }
 
 /// Every scheme as a row: a thumbnail in its colours, its
@@ -388,6 +471,7 @@ mod tests {
             installed: &[],
             theme: &theme,
             picker: Picker::List,
+            word: "",
         };
         let on = |_| ();
         let page: Element<'_, ()> = column![text_fields(&look, &on), theme_list(&look, &on)].into();

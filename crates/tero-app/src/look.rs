@@ -4,9 +4,10 @@
 //! the app: the settings' look is the base, a host's override sits on
 //! top, and the result becomes a [`TerminalStyle`] for drawing.
 use tero_core::Host;
-use tero_core::appearance::{self, CursorStyle, Field, LookOverride, TerminalLook};
+use tero_core::appearance::{self, CursorStyle, Field, Highlight, LookOverride, TerminalLook};
 use tero_core::settings::Settings;
 use tero_ui::Theme;
+use tero_ui::components::Hue;
 use tero_ui::fonts;
 use tero_ui::theme::{TerminalStyle, schemes};
 
@@ -18,6 +19,8 @@ pub enum LookEdit {
     Size(u16),
     LineHeight(u16),
     Cursor(CursorStyle),
+    /// The words highlighted, as a whole list.
+    Highlights(Vec<Highlight>),
     /// Back to the layer below: the app default for a host, the built-in
     /// default in Settings.
     Reset(Field),
@@ -34,6 +37,7 @@ impl LookEdit {
             LookEdit::Size(v) => o.font_size = Some(v),
             LookEdit::LineHeight(v) => o.line_height = Some(v),
             LookEdit::Cursor(v) => o.cursor = Some(v),
+            LookEdit::Highlights(v) => o.highlights = Some(v),
             LookEdit::Reset(f) => o.clear(f),
             LookEdit::ResetAll => *o = LookOverride::default(),
         }
@@ -48,11 +52,13 @@ impl LookEdit {
             LookEdit::Size(v) => look.font_size = v,
             LookEdit::LineHeight(v) => look.line_height = v,
             LookEdit::Cursor(v) => look.cursor = v,
+            LookEdit::Highlights(v) => look.highlights = v,
             LookEdit::Reset(Field::Scheme) => look.scheme = d.scheme,
             LookEdit::Reset(Field::Font) => look.font_family = d.font_family,
             LookEdit::Reset(Field::Size) => look.font_size = d.font_size,
             LookEdit::Reset(Field::LineHeight) => look.line_height = d.line_height,
             LookEdit::Reset(Field::Cursor) => look.cursor = d.cursor,
+            LookEdit::Reset(Field::Highlights) => look.highlights = d.highlights,
             LookEdit::ResetAll => *look = d,
         }
         *look = std::mem::take(look).sanitized();
@@ -74,6 +80,35 @@ pub fn style(look: &TerminalLook, theme: &Theme) -> TerminalStyle {
         line_height: look.line_height_factor(),
         colors: schemes::colors(&look.scheme, theme),
     }
+}
+
+/// A highlight colour as the design system names it.
+pub fn hue(h: appearance::Hue) -> Hue {
+    match h {
+        appearance::Hue::Red => Hue::Red,
+        appearance::Hue::Yellow => Hue::Yellow,
+        appearance::Hue::Green => Hue::Green,
+        appearance::Hue::Blue => Hue::Blue,
+    }
+}
+
+/// The same colour, kept in a look.
+pub fn kept_hue(h: Hue) -> appearance::Hue {
+    match h {
+        Hue::Red => appearance::Hue::Red,
+        Hue::Yellow => appearance::Hue::Yellow,
+        Hue::Green => appearance::Hue::Green,
+        Hue::Blue => appearance::Hue::Blue,
+    }
+}
+
+/// The words a terminal with `look` recolours, in its scheme's colours.
+pub fn highlights(look: &TerminalLook) -> tero_term::Highlights {
+    tero_term::Highlights::new(
+        look.highlights
+            .iter()
+            .map(|h| (h.word.as_str(), hue(h.hue).ansi())),
+    )
 }
 
 pub fn cursor(c: CursorStyle) -> tero_term::Cursor {
@@ -123,6 +158,26 @@ mod tests {
             look.font_family, "IBM Plex Mono",
             "and takes the new default font"
         );
+    }
+
+    #[test]
+    fn every_hue_goes_there_and_back() {
+        for h in Hue::ALL {
+            assert_eq!(hue(kept_hue(h)), h);
+        }
+    }
+
+    #[test]
+    fn a_host_sets_its_own_highlights_and_resets_to_settings() {
+        let mut settings = Settings::default();
+        LookEdit::Highlights(appearance::errors_and_warnings())
+            .apply_to_base(&mut settings.terminal.look);
+        let mut host = Host::new("h", "h.example", "me");
+        assert_eq!(for_host(&settings, Some(&host)).highlights.len(), 7);
+        LookEdit::Highlights(Vec::new()).apply_to(&mut host.appearance);
+        assert!(for_host(&settings, Some(&host)).highlights.is_empty());
+        LookEdit::Reset(Field::Highlights).apply_to(&mut host.appearance);
+        assert_eq!(for_host(&settings, Some(&host)).highlights.len(), 7);
     }
 
     #[test]

@@ -476,6 +476,7 @@ impl App {
         for s in &mut self.sessions {
             let l = look::for_host(&self.settings, s.host.and_then(|h| lookup.host(h)));
             s.terminal.set_options(look::options(&self.settings, &l));
+            s.terminal.set_highlights(look::highlights(&l));
         }
         self.settle_ai();
     }

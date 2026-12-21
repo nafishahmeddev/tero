@@ -142,6 +142,8 @@ pub struct Terminal {
     pub(crate) watch: Option<Watch>,
     pub(crate) blocks: Blocks,
     scrollback: usize,
+    /// Words recoloured in its text.
+    pub(crate) highlights: crate::Highlights,
 }
 
 impl Terminal {
@@ -159,7 +161,13 @@ impl Terminal {
             watch: None,
             blocks: Blocks::default(),
             scrollback: options.scrollback,
+            highlights: crate::Highlights::default(),
         }
+    }
+
+    /// The words recoloured in its text.
+    pub fn set_highlights(&mut self, highlights: crate::Highlights) {
+        self.highlights = highlights;
     }
 
     /// Apply changed preferences to a running terminal.

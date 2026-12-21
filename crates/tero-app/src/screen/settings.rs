@@ -96,6 +96,8 @@ pub struct State {
     key_shown: bool,
     /// Whether the system lets Tero show notifications, once asked.
     pub notify: Option<Permission>,
+    /// The word being typed into Highlight words.
+    word: String,
 }
 
 impl State {
@@ -114,6 +116,8 @@ pub enum Message {
     Safe(SafeMessage),
     Appearance(Appearance),
     Look(LookEdit),
+    /// The word being typed into Highlight words.
+    HighlightWord(String),
     Scrollback(Scrollback),
     CopyOnSelect(bool),
     /// Try lost connections again by themselves.
@@ -163,7 +167,7 @@ pub enum Action {
     Safe(SafeMessage),
     Ai(AiAction),
     /// Preferences changed: save and apply them.
-    Changed(Settings),
+    Changed(Box<Settings>),
 }
 
 /// A scrollback choice, shown with its unit.
@@ -200,7 +204,17 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
             return Action::Safe(m);
         }
         Message::Appearance(a) => next.appearance = a,
-        Message::Look(edit) => edit.apply_to_base(&mut next.terminal.look),
+        Message::Look(edit) => {
+            // A word added leaves the field empty for the next.
+            if matches!(edit, LookEdit::Highlights(_)) {
+                state.word.clear();
+            }
+            edit.apply_to_base(&mut next.terminal.look);
+        }
+        Message::HighlightWord(w) => {
+            state.word = w;
+            return Action::None;
+        }
         Message::Scrollback(Scrollback(n)) => next.terminal.scrollback = n,
         Message::CopyOnSelect(on) => next.terminal.copy_on_select = on,
         Message::Reconnect(on) => next.terminal.reconnect = on,
@@ -242,7 +256,7 @@ pub fn update(state: &mut State, settings: &Settings, msg: Message) -> Action {
     if next == *settings {
         Action::None
     } else {
-        Action::Changed(next)
+        Action::Changed(Box::new(next))
     }
 }
 
@@ -287,8 +301,10 @@ pub fn view<'a>(
                 installed: installed_fonts,
                 theme,
                 picker: appearance::Picker::Swatches(SCHEME_COLUMNS),
+                word: &state.word,
             },
             Message::Look,
+            Message::HighlightWord,
         ),
         Section::Ai => ai_section(state, &settings.ai, ai),
         Section::Appearance => look(settings),

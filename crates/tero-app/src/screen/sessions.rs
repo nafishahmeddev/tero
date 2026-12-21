@@ -1012,6 +1012,7 @@ fn host_look<'a>(s: &Session, cx: &Context<'a>) -> Option<(Option<Uuid>, appeara
                 installed: cx.installed_fonts,
                 theme: cx.theme,
                 picker: appearance::Picker::List,
+                word: "",
             },
         ));
     }
@@ -1025,6 +1026,7 @@ fn host_look<'a>(s: &Session, cx: &Context<'a>) -> Option<(Option<Uuid>, appeara
             installed: cx.installed_fonts,
             theme: cx.theme,
             picker: appearance::Picker::List,
+            word: "",
         },
     ))
 }

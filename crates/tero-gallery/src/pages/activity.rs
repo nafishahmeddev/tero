@@ -455,7 +455,7 @@ fn highlights(theme: &Theme) -> Element<'static, Message> {
     let editor = column![
         highlight_list(
             &theme.terminal,
-            &words,
+            words.map(|(w, h)| (w.to_owned(), h)),
             |_, _| Message::Noop,
             |_| Message::Noop
         ),

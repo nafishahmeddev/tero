@@ -49,12 +49,12 @@ impl Hue {
 /// its colours, and its remove.
 pub fn highlight_list<'a, M: Clone + 'a>(
     colors: &TerminalColors,
-    words: &[(&'a str, Hue)],
+    words: impl IntoIterator<Item = (String, Hue)>,
     on_hue: impl Fn(usize, Hue) -> M,
     on_remove: impl Fn(usize) -> M,
 ) -> Element<'a, M> {
     let mut list = Column::new();
-    for (i, (word, hue)) in words.iter().enumerate() {
+    for (i, (word, hue)) in words.into_iter().enumerate() {
         let mut dots = row![].spacing(tokens::space::XS);
         for h in Hue::ALL {
             // The chosen colour wears a ring in the scheme's text colour,
@@ -71,7 +71,7 @@ pub fn highlight_list<'a, M: Clone + 'a>(
             .padding(tokens::size::COLOUR_DOT_RING + tokens::space::XXS)
             .class(Class::ColourDot {
                 fill: iced::Color::TRANSPARENT,
-                ring: (h == *hue).then_some(colors.foreground),
+                ring: (h == hue).then_some(colors.foreground),
             });
             let pick = super::reachable(
                 button(dot)
@@ -90,7 +90,7 @@ pub fn highlight_list<'a, M: Clone + 'a>(
         list = list.push(
             container(
                 row![
-                    container(text(*word).font(fonts::MONO).size(tokens::text::MONO))
+                    container(text(word).font(fonts::MONO).size(tokens::text::MONO))
                         .width(Length::Fill)
                         .class(Class::Ink(colors.ansi[hue.ansi()])),
                     dots,

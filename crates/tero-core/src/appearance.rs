@@ -1,4 +1,5 @@
-//! How a terminal looks: colour scheme, font, size, line height, cursor.
+//! How a terminal looks: colour scheme, font, size, line height, cursor,
+//! and words to highlight.
 //!
 //! The app keeps one [`TerminalLook`] in its settings. A host can override
 //! any of its fields with a [`LookOverride`]; [`resolve`] stacks overrides
@@ -36,6 +37,70 @@ impl CursorStyle {
     }
 }
 
+/// A highlighted word's colour: one of the scheme's own four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hue {
+    #[default]
+    Red,
+    Yellow,
+    Green,
+    Blue,
+}
+
+/// A word (or words) recoloured wherever it shows in a terminal's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Highlight {
+    pub word: String,
+    pub hue: Hue,
+}
+
+impl Highlight {
+    pub fn new(word: &str, hue: Hue) -> Self {
+        Self {
+            word: word.to_owned(),
+            hue,
+        }
+    }
+}
+
+/// The most words a look highlights.
+pub const HIGHLIGHTS_MAX: usize = 32;
+
+/// The preset: errors in red, warnings in yellow.
+pub fn errors_and_warnings() -> Vec<Highlight> {
+    let red = ["error", "failed", "fatal", "panic", "refused"];
+    let yellow = ["warn", "warning"];
+    red.iter()
+        .map(|w| Highlight::new(w, Hue::Red))
+        .chain(yellow.iter().map(|w| Highlight::new(w, Hue::Yellow)))
+        .collect()
+}
+
+/// `list` with `add` joined where its word isn't there yet (any case),
+/// up to [`HIGHLIGHTS_MAX`]; words trimmed, empty ones dropped.
+pub fn with_highlights(list: &[Highlight], add: &[Highlight]) -> Vec<Highlight> {
+    let mut out: Vec<Highlight> = Vec::new();
+    for h in list.iter().chain(add) {
+        let word = h.word.split_whitespace().collect::<Vec<_>>().join(" ");
+        let taken = out
+            .iter()
+            .any(|o| o.word.to_lowercase() == word.to_lowercase());
+        if !word.is_empty() && !taken && out.len() < HIGHLIGHTS_MAX {
+            out.push(Highlight { word, hue: h.hue });
+        }
+    }
+    out
+}
+
+/// Whether every word of `preset` is in `list` (any case).
+pub fn has_all(list: &[Highlight], preset: &[Highlight]) -> bool {
+    preset.iter().all(|p| {
+        list.iter()
+            .any(|h| h.word.to_lowercase() == p.word.to_lowercase())
+    })
+}
+
 /// Everything that decides how one terminal is drawn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -50,6 +115,9 @@ pub struct TerminalLook {
     pub line_height: u16,
     /// Cursor shape used unless the remote program asks for another.
     pub cursor: CursorStyle,
+    /// Words recoloured in its text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<Highlight>,
 }
 
 impl TerminalLook {
@@ -80,6 +148,7 @@ impl TerminalLook {
         if self.scheme.trim().is_empty() {
             self.scheme = d.scheme;
         }
+        self.highlights = with_highlights(&self.highlights, &[]);
         self
     }
 }
@@ -92,6 +161,7 @@ impl Default for TerminalLook {
             font_size: 13,
             line_height: 130,
             cursor: CursorStyle::Block,
+            highlights: Vec::new(),
         }
     }
 }
@@ -110,6 +180,8 @@ pub struct LookOverride {
     pub line_height: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<CursorStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlights: Option<Vec<Highlight>>,
 }
 
 /// One field of a look, to ask where its value comes from or to reset it.
@@ -120,6 +192,7 @@ pub enum Field {
     Size,
     LineHeight,
     Cursor,
+    Highlights,
 }
 
 impl LookOverride {
@@ -134,6 +207,7 @@ impl LookOverride {
             Field::Size => self.font_size.is_some(),
             Field::LineHeight => self.line_height.is_some(),
             Field::Cursor => self.cursor.is_some(),
+            Field::Highlights => self.highlights.is_some(),
         }
     }
 
@@ -145,6 +219,7 @@ impl LookOverride {
             Field::Size => self.font_size = None,
             Field::LineHeight => self.line_height = None,
             Field::Cursor => self.cursor = None,
+            Field::Highlights => self.highlights = None,
         }
     }
 
@@ -165,6 +240,9 @@ impl LookOverride {
         if let Some(v) = self.cursor {
             base.cursor = v;
         }
+        if let Some(v) = &self.highlights {
+            base.highlights.clone_from(v);
+        }
         base
     }
 }
@@ -184,6 +262,57 @@ pub fn resolve<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlights_are_trimmed_unique_in_any_case_and_at_most_thirty_two() {
+        let list = with_highlights(
+            &[
+                Highlight::new("  connection   refused ", Hue::Red),
+                Highlight::new("Error", Hue::Red),
+                Highlight::new("", Hue::Blue),
+            ],
+            &[Highlight::new("error", Hue::Yellow)],
+        );
+        assert_eq!(
+            list,
+            [
+                Highlight::new("connection refused", Hue::Red),
+                Highlight::new("Error", Hue::Red),
+            ]
+        );
+        let many: Vec<_> = (0..40)
+            .map(|i| Highlight::new(&format!("w{i}"), Hue::Green))
+            .collect();
+        assert_eq!(with_highlights(&many, &[]).len(), HIGHLIGHTS_MAX);
+    }
+
+    #[test]
+    fn the_preset_is_errors_in_red_and_warnings_in_yellow() {
+        let p = errors_and_warnings();
+        assert_eq!(p.len(), 7);
+        assert!(p.iter().filter(|h| h.hue == Hue::Red).count() == 5);
+        assert!(!has_all(&p[..3], &p));
+        let mixed: Vec<_> = p
+            .iter()
+            .map(|h| Highlight::new(&h.word.to_uppercase(), h.hue))
+            .collect();
+        assert!(has_all(&mixed, &p));
+    }
+
+    #[test]
+    fn a_host_replaces_the_whole_list_until_reset() {
+        let base = TerminalLook {
+            highlights: errors_and_warnings(),
+            ..TerminalLook::default()
+        };
+        let mut host = LookOverride {
+            highlights: Some(vec![Highlight::new("deploy", Hue::Blue)]),
+            ..LookOverride::default()
+        };
+        assert_eq!(resolve(&base, [&host]).highlights.len(), 1);
+        host.clear(Field::Highlights);
+        assert_eq!(resolve(&base, [&host]).highlights.len(), 7);
+    }
 
     fn host(size: u16) -> LookOverride {
         LookOverride {

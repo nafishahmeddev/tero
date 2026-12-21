@@ -101,6 +101,12 @@ impl<'a, M: Clone + 'a> TextField<'a, M> {
         self.on_input = f.map(|f| Box::new(f) as Box<dyn Fn(String) -> M + 'a>);
         self
     }
+    /// Enter sends `m` when there is one; nothing otherwise.
+    pub fn on_submit_maybe(mut self, m: Option<M>) -> Self {
+        self.on_submit = m;
+        self
+    }
+
     pub fn on_submit(mut self, m: M) -> Self {
         self.on_submit = Some(m);
         self

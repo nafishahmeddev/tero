@@ -581,21 +581,39 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
         let room = (bounds.height - self.padding) / cell.height;
         let rows: Vec<(i32, f32)> = flow.rows(self.terminal.scrolled(), room).collect();
         let grid = self.terminal.term.grid();
-        let cells = rows.iter().flat_map(|(line, y)| {
+        let columns = usize::from(self.terminal.columns());
+        // Highlighted words, row by row; never in a full-screen program.
+        let words = &self.terminal.highlights;
+        let tinted: Vec<Vec<Option<usize>>> = if words.is_empty() || self.terminal.full_screen() {
+            Vec::new()
+        } else {
+            rows.iter()
+                .map(|(line, _)| {
+                    let row = &grid[Line(*line)];
+                    let text: Vec<char> = (0..columns).map(|col| row[Column(col)].c).collect();
+                    words.colours(&text)
+                })
+                .collect()
+        };
+        let cells = rows.iter().enumerate().flat_map(|(i, (line, y))| {
             let row = &grid[Line(*line)];
-            (0..usize::from(self.terminal.columns()))
-                .map(move |col| (*line, *y, col, &row[Column(col)]))
+            let tint = tinted.get(i);
+            (0..columns).map(move |col| {
+                let hue = tint.and_then(|t| t.get(col).copied().flatten());
+                (*line, *y, col, &row[Column(col)], hue)
+            })
         });
 
         let mut run = Run::default();
-        for (line, row, col, c) in cells {
+        for (line, row, col, c, hue) in cells {
             if c.flags
                 .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
             {
                 continue;
             }
 
-            let mut fg = resolve(c.fg, palette);
+            // A highlighted word takes its colour; the background stays.
+            let mut fg = hue.map_or_else(|| resolve(c.fg, palette), |h| palette.ansi[h % 16]);
             let mut bg = match c.bg {
                 AnsiColor::Named(NamedColor::Background) => None,
                 other => Some(resolve(other, palette)),

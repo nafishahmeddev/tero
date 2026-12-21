@@ -51,6 +51,8 @@ pub struct Form {
     pub page: Page,
     /// This host's own terminal look.
     pub appearance: LookOverride,
+    /// The word being typed into Highlight words.
+    pub word: String,
     /// Whether its output may go to AI.
     pub ai: AiPolicy,
     /// See [`Host::ai_asks`].
@@ -92,6 +94,8 @@ pub enum Message {
     RemoveTag(usize),
     Page(Page),
     Look(LookEdit),
+    /// The word being typed into Highlight words.
+    HighlightWord(String),
     /// Keep this host's output from AI, or let it go there.
     NeverSend(bool),
     /// Ask before every command AI suggests runs here, or only before
@@ -146,6 +150,7 @@ impl Form {
         Self {
             page: Page::Connection,
             appearance: LookOverride::default(),
+            word: String::new(),
             ai: AiPolicy::Allow,
             ai_asks: None,
             plain_shell: false,
@@ -176,6 +181,7 @@ impl Form {
         Self {
             page: Page::Connection,
             appearance: h.appearance.clone(),
+            word: String::new(),
             id: Some(h.id),
             label: h.label.clone(),
             hostname: h.hostname.clone(),
@@ -260,6 +266,7 @@ pub fn update(form: &mut Form, msg: Message) -> Action {
         Message::Identity(c) => form.identity = c.id,
         Message::Jump(c) => form.jump = c.id,
         Message::Group(v) => form.group = v,
+        Message::HighlightWord(v) => form.word = v,
         Message::TagDraft(v) => {
             // A comma ends a tag.
             if v.contains(',') {
@@ -299,7 +306,13 @@ pub fn update(form: &mut Form, msg: Message) -> Action {
         // Settings change.
         Message::Reconnect { on, by_default } => form.reconnect = (on != by_default).then_some(on),
         Message::Notify { on, by_default } => form.notify = (on != by_default).then_some(on),
-        Message::Look(edit) => edit.apply_to(&mut form.appearance),
+        Message::Look(edit) => {
+            // A word added leaves the field empty for the next.
+            if matches!(edit, LookEdit::Highlights(_)) {
+                form.word.clear();
+            }
+            edit.apply_to(&mut form.appearance);
+        }
         Message::Close => return Action::Close,
         Message::Menu(at) => {
             return match form.id {
@@ -385,8 +398,10 @@ pub fn view<'a>(
                 installed: lx.installed,
                 theme: lx.theme,
                 picker: appearance::Picker::List,
+                word: &form.word,
             },
             Message::Look,
+            Message::HighlightWord,
         ),
     };
 

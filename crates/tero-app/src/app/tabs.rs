@@ -359,7 +359,8 @@ impl App {
         };
         let options = look::options(&self.settings, &look);
         let id = self.id();
-        let session = Session::new(id, host, label, &self.sessions, options);
+        let mut session = Session::new(id, host, label, &self.sessions, options);
+        session.terminal.set_highlights(look::highlights(&look));
         self.sessions.push(session);
         self.settle_ai();
         Some(id)
