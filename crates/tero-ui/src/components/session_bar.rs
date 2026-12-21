@@ -11,10 +11,12 @@
 //!   question a program raised (copy to the clipboard), with a glimpse of
 //!   what it concerns. It floats over the output instead of taking rows,
 //!   so the program keeps its size.
+//! - [`link_hint`]: where the link under the pointer goes, while ⌘ is
+//!   held over it, in the terminal's top right corner.
 use super::typography;
 use crate::style::container::Class;
 use crate::style::text::Class as TextClass;
-use crate::{Element, tokens};
+use crate::{Element, Icon, tokens};
 use iced::widget::{column, container, row, space};
 use iced::{Length, alignment};
 
@@ -84,6 +86,23 @@ pub fn glimpse(text: &str, lines: usize, width: usize) -> (String, usize) {
         })
         .collect();
     (out.join("\n"), all.len().saturating_sub(lines))
+}
+
+/// Where a link goes, small, in its terminal's top right corner: what kind of
+/// place it is (`icon`), then "Opens …". Never wider than a question.
+pub fn link_hint<'a, M: 'a>(icon: Icon, words: impl Into<String>) -> Element<'a, M> {
+    container(
+        row![
+            icon.view(tokens::icon::SM, TextClass::Secondary),
+            typography::small(words.into()).class(TextClass::Primary),
+        ]
+        .spacing(tokens::space::SM)
+        .align_y(alignment::Vertical::Center),
+    )
+    .padding(tokens::inset::CHIP)
+    .max_width(tokens::layout::SESSION_QUESTION_MAX)
+    .class(Class::Tooltip)
+    .into()
 }
 
 /// The line between output from before a reconnect and after it.

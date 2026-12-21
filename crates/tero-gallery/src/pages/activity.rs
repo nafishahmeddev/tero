@@ -1,6 +1,6 @@
 //! Staying connected: what a tab out of sight says, a program's progress,
 //! the line under a terminal while its connection is away, the divider a
-//! reconnect leaves, and a question a program raises.
+//! reconnect leaves, a question a program raises, and where a link goes.
 use super::demo;
 use crate::Message;
 use crate::metrics;
@@ -8,10 +8,10 @@ use iced::widget::{column, container, row, space, stack};
 use iced::{Length, alignment};
 use tero_ui::components::{
     Activity, Button, ChromeTab, Hop, Hue, PreviewLine, Progress, Size, Stop, TextField, TileSize,
-    activity, check, form_section, form_setting, glimpse, highlight_list, marked_setting_row,
-    pane_frame, progress_line, quiet_tile, route_line, select, session_bar, session_divider,
-    session_question, setting_row, settings_group, switch, terminal_flow, terminal_lines,
-    terminal_preview, typography,
+    activity, check, form_section, form_setting, glimpse, highlight_list, link_hint,
+    marked_setting_row, pane_frame, progress_line, quiet_tile, route_line, select, session_bar,
+    session_divider, session_question, setting_row, settings_group, switch, terminal_flow,
+    terminal_lines, terminal_preview, typography,
 };
 use tero_ui::style::container::Class as Box_;
 use tero_ui::{Element, Glyph, Icon, OsMark, Theme, Tone, tokens, wear};
@@ -283,6 +283,49 @@ fn reconnected(theme: &Theme) -> Element<'static, Message> {
         .into()
 }
 
+const LINKED: &[Line] = &[
+    &[
+        ("deploy@api-prod-01", Some(2), true),
+        (":~/app$ ", None, false),
+        ("tail -n 2 log/deploy.log", None, false),
+    ],
+    &[(
+        "21:40:12 release notes: https://tero.dev/releases/0.3",
+        None,
+        false,
+    )],
+    &[("21:40:13 wrote /var/log/deploy/2026-12-21.log", None, false)],
+];
+
+/// ⌘ held over a link: it is underlined and the terminal's corner says
+/// where it goes, for an address and for a path on the server.
+fn links(theme: &Theme) -> Element<'static, Message> {
+    let one = |icon, words: &'static str| {
+        let term = wear(
+            theme.in_terminal(&theme.terminal),
+            terminal_flow(theme, vec![lines(theme, LINKED)]),
+        );
+        // The top right: where a terminal's text least often is, and
+        // away from the prompt at its foot.
+        let over = container(link_hint(icon, words))
+            .padding(tokens::space::SM)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(alignment::Horizontal::Right)
+            .align_y(alignment::Vertical::Top);
+        container(pane_frame(stack![term, over], true)).height(metrics::TERMINAL_SAMPLE_HEIGHT)
+    };
+    column![
+        one(Icon::Globe, "Opens https://tero.dev/releases/0.3"),
+        one(
+            Icon::Folder,
+            "Opens /var/log/deploy/2026-12-21.log in Files"
+        ),
+    ]
+    .spacing(tokens::space::LG)
+    .into()
+}
+
 /// A live editor asking to copy, the question over its last lines.
 fn asks_to_copy(theme: &Theme) -> Element<'static, Message> {
     let term = wear(
@@ -526,6 +569,7 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
         demo("Settings", settings()),
         demo("Host editor", host_editor()),
         demo("Highlight words", highlights(theme)),
+        demo("Where a link goes", links(theme)),
         space().height(tokens::space::XL),
     ]
     .spacing(tokens::space::XL)

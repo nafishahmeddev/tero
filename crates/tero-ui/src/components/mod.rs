@@ -126,7 +126,7 @@ pub use quick_connect::quick_connect;
 pub use route::{Hop, Stop, route, route_line};
 pub use segmented::{PaneChoice, icon_toggle, pane_switcher, segmented};
 pub use select::select;
-pub use session_bar::{glimpse, session_bar, session_divider, session_question};
+pub use session_bar::{glimpse, link_hint, session_bar, session_divider, session_question};
 pub use settings::{
     compact_setting_row, form_setting, marked_setting_row, setting_row, setting_row_text,
     settings_group, stepper, switch,

@@ -229,6 +229,10 @@ pub struct Session {
     pub notify_gate: crate::notify::Gate,
     /// Text a program asked to copy, waiting for your answer.
     pub copy_ask: Option<String>,
+    /// The link under the pointer while ⌘ is held.
+    pub link_hover: Option<tero_term::Link>,
+    /// The link the terminal's menu opened over.
+    pub menu_link: Option<tero_term::Link>,
 }
 
 impl Session {
@@ -271,6 +275,8 @@ impl Session {
             command_started: None,
             notify_gate: crate::notify::Gate::default(),
             copy_ask: None,
+            link_hover: None,
+            menu_link: None,
         }
     }
 

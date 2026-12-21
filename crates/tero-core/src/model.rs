@@ -85,6 +85,12 @@ impl CopyPolicy {
     }
 }
 
+impl std::fmt::Display for CopyPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 /// The group whose hosts ask before every run unless told otherwise.
 pub const PRODUCTION: &str = "production";
 

@@ -1,7 +1,9 @@
 //! Session tabs: each tab is a workspace of one or more split panes.
 use super::connecting;
 use crate::app::AwayMessage;
-use crate::app::{AiMessage, CopyAnswer, LOCAL_LABEL, MenuFor, Message, SplitTo};
+use crate::app::{
+    AiMessage, CopyAnswer, LOCAL_LABEL, MenuFor, Message, SplitTo, link_icon, link_words, opening,
+};
 use crate::assist::{self, Use};
 use crate::keymap::{self, Action, Platform};
 use crate::look;
@@ -25,10 +27,10 @@ use tero_ui::components::{
     MenuEntry, MenuItem, PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop,
     TextField, TileSize, button_row, centered_scroll, challenge_card, check, chrome_toggle,
     chrome_unavailable, code_block, empty_state, field_row, field_rows, form_card, glimpse,
-    host_key_card, pane_frame, pane_header, pane_switcher, panel_disclosure, panel_section,
-    panel_title, progress_line, quiet_tile, rail_color, route, route_line, scroll, search_field,
-    secret_card, session_bar, session_divider, session_question, side_panel, status, steps, tile,
-    tip, typography,
+    host_key_card, link_hint, pane_frame, pane_header, pane_switcher, panel_disclosure,
+    panel_section, panel_title, progress_line, quiet_tile, rail_color, route, route_line, scroll,
+    search_field, secret_card, session_bar, session_divider, session_question, side_panel, status,
+    steps, tile, tip, typography,
 };
 use tero_ui::drag::{self, Zone, Zones};
 use tero_ui::style::{button::Class as Btn, container::Class as Box_, text::Class as TextClass};
@@ -489,6 +491,7 @@ fn pane_body<'a>(
             .on_scroll(move |l| Message::Session(id, session::Message::Scroll(l)))
             .on_select(move |c| Message::Session(id, session::Message::Select(c)))
             .on_menu(move |p| Message::OpenMenu(MenuFor::Terminal(id), p))
+            .on_link(move |e| Message::Link(id, e))
             .blocks(between, move |b, rows| {
                 Message::Session(id, session::Message::Measured(b, rows))
             })
@@ -544,12 +547,22 @@ fn pane_body<'a>(
                     .padding([0.0, tokens::radius::LG])
                     .width(Length::Fill)
             });
-            let term: Element<'a, Message> = match (over, line) {
-                (Some(o), Some(l)) => iced::widget::stack![view, l, o].into(),
-                (Some(o), None) => iced::widget::stack![view, o].into(),
-                (None, Some(l)) => iced::widget::stack![view, l].into(),
-                (None, None) => view.into(),
-            };
+            // ⌘ held over a link: where it goes, in the top right corner.
+            let hint = s
+                .link_hover
+                .as_ref()
+                .and_then(|l| opening(&l.target, s.is_local()))
+                .map(|o| {
+                    container(link_hint(link_icon(&o), link_words(&o)))
+                        .padding(tokens::space::SM)
+                        .width(Length::Fill)
+                        .align_x(alignment::Horizontal::Right)
+                });
+            let mut layers: Vec<Element<'a, Message>> = vec![view.into()];
+            layers.extend(line.map(Into::into));
+            layers.extend(hint.map(Into::into));
+            layers.extend(over.map(Into::into));
+            let term: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();
             let body: Element<'a, Message> = match foot(s, cx, asked) {
                 Some(f) => column![container(term).height(Length::Fill), f].into(),
                 None => term,
@@ -1473,6 +1486,21 @@ pub fn menu<'a>(target: MenuFor, tabs: &'a Tabs, cx: Context<'a>) -> Option<Elem
             let copies = s.selected().is_some();
             let selected = s.terminal.selection_text().is_some();
             let act = |a: Action| pick(Message::Action(a));
+            // Over a link: open it (where Tero opens such links), copy it.
+            if let Some(link) = &s.menu_link {
+                let opens = opening(&link.target, s.is_local()).is_some();
+                entries.push(
+                    MenuItem::new(Icon::Link, "Open link")
+                        .on_press_maybe(opens.then(|| pick(Message::OpenMenuLink(s.id))))
+                        .into(),
+                );
+                entries.push(
+                    MenuItem::new(Icon::Copy, "Copy link")
+                        .on_press(pick(Message::CopyMenuLink(s.id)))
+                        .into(),
+                );
+                entries.push(MenuEntry::Separator);
+            }
             entries.push(
                 MenuItem::new(Icon::Copy, "Copy")
                     .shortcut(keys(&["⌘", "C"], &["Ctrl", "Shift", "C"]))

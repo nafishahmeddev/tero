@@ -1,3 +1,4 @@
+use crate::Link;
 use crate::blocks::{BlockId, Rail};
 use crate::colors::resolve;
 use crate::flow::Flow;
@@ -55,6 +56,7 @@ pub struct TerminalView<'a, M> {
     on_scroll: Option<Box<dyn Fn(i32) -> M + 'a>>,
     on_select: Option<Box<dyn Fn(Select) -> M + 'a>>,
     on_menu: Option<Box<dyn Fn(Point) -> M + 'a>>,
+    on_link: Option<Box<dyn Fn(LinkEvent) -> M + 'a>>,
     /// Keys the terminal leaves to the app (its shortcuts).
     leaves: Leaves<'a>,
     takes: Takes<'a, M>,
@@ -88,6 +90,7 @@ impl<'a, M> TerminalView<'a, M> {
             on_scroll: None,
             on_select: None,
             on_menu: None,
+            on_link: None,
             leaves: Box::new(|_, m| m.logo() || (m.control() && m.shift())),
             takes: Box::new(|_, _, _| None),
             alt_is_meta: true,
@@ -156,6 +159,44 @@ impl<'a, M> TerminalView<'a, M> {
     pub fn on_menu(mut self, f: impl Fn(Point) -> M + 'a) -> Self {
         self.on_menu = Some(Box::new(f));
         self
+    }
+
+    /// Links: with ⌘ held (Ctrl elsewhere) the one under the pointer is
+    /// underlined and named, and a click opens it; a right-click says
+    /// which link the menu opens over.
+    pub fn on_link(mut self, f: impl Fn(LinkEvent) -> M + 'a) -> Self {
+        self.on_link = Some(Box::new(f));
+        self
+    }
+
+    /// The link at `position`, if any.
+    fn link_under(&self, layout: Layout<'_>, cell: Size, position: Point) -> Option<Link> {
+        let (column, line, _) = self.cell_at(layout, cell, position);
+        self.terminal.link_at(column, line)
+    }
+
+    /// Show the link under `cursor` while ⌘ is held, telling the app when
+    /// it changes.
+    fn hover(
+        &self,
+        state: &mut State,
+        layout: Layout<'_>,
+        cell: Size,
+        cursor: mouse::Cursor,
+        shell: &mut Shell<'_, M>,
+    ) {
+        let Some(on_link) = &self.on_link else {
+            return;
+        };
+        let under = cursor
+            .position_over(layout.bounds())
+            .filter(|_| state.modifiers.command() && !state.dragging)
+            .and_then(|p| self.link_under(layout, cell, p));
+        if under != state.hovered {
+            state.hovered = under.clone();
+            shell.publish(on_link(LinkEvent::Hover(under)));
+            shell.request_redraw();
+        }
     }
 
     /// What fills the terminal's blocks. `on_measure` hears how high
@@ -241,6 +282,20 @@ struct State {
     /// The key held down was pressed while this terminal had the
     /// keyboard. Only then does it repeat here.
     pressed_here: bool,
+    modifiers: keyboard::Modifiers,
+    /// The link shown under the pointer while ⌘ is held.
+    hovered: Option<Link>,
+}
+
+/// What happens to a link in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkEvent {
+    /// ⌘ is held over this link, or over none any more.
+    Hover(Option<Link>),
+    /// ⌘-clicked.
+    Open(Link),
+    /// The menu opens over this link, or over none.
+    Menu(Option<Link>),
 }
 
 fn measure(renderer: &Renderer, m: Metrics) -> Size {
@@ -427,6 +482,15 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                         }
                     }
                 }
+                // Output moves under a still pointer: the link may too.
+                if state.hovered.is_some() {
+                    self.hover(state, layout, cell, inside, shell);
+                }
+            }
+            Event::Window(window::Event::Unfocused) => {
+                // ⌘ may be let go in another app: forget it here.
+                state.modifiers = keyboard::Modifiers::default();
+                self.hover(state, layout, cell, inside, shell);
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
@@ -470,7 +534,19 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                     shell.capture_event();
                 }
             }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+                state.modifiers = *m;
+                self.hover(state, layout, cell, inside, shell);
+            }
             Event::Mouse(mouse::Event::ButtonPressed(_)) if on_block => {}
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if state.hovered.is_some() =>
+            {
+                if let (Some(on_link), Some(link)) = (&self.on_link, state.hovered.clone()) {
+                    shell.publish(on_link(LinkEvent::Open(link)));
+                    shell.capture_event();
+                }
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let (Some(on_select), Some(position)) =
                     (&self.on_select, cursor.position_over(bounds))
@@ -498,9 +574,18 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 if let (Some(on_menu), Some(position)) =
                     (&self.on_menu, cursor.position_over(bounds))
                 {
+                    if let Some(on_link) = &self.on_link {
+                        let link = self.link_under(layout, cell, position);
+                        shell.publish(on_link(LinkEvent::Menu(link)));
+                    }
                     shell.publish(on_menu(position));
                     shell.capture_event();
                 }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
+                if !state.dragging =>
+            {
+                self.hover(state, layout, cell, inside, shell);
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
                 if let Some(on_select) = &self.on_select {
@@ -631,11 +716,12 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
             }
             let marks = c.zerowidth().unwrap_or(&[]);
             let ch = cell_text(c.c, marks, c.flags.contains(Flags::HIDDEN));
+            let linked = state.hovered.as_ref().is_some_and(|l| l.covers(line, col));
             let style = Style {
                 fg,
                 bg,
                 bold: c.flags.contains(Flags::BOLD),
-                underline: c.flags.intersects(Flags::ALL_UNDERLINES),
+                underline: linked || c.flags.intersects(Flags::ALL_UNDERLINES),
                 strike: c.flags.contains(Flags::STRIKEOUT),
             };
             let wide = c.flags.contains(Flags::WIDE_CHAR);
@@ -788,6 +874,8 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
         if let Some(((c, t), l)) = on {
             c.as_widget()
                 .mouse_interaction(t, l, cursor, viewport, renderer)
+        } else if tree.state.downcast_ref::<State>().hovered.is_some() {
+            mouse::Interaction::Pointer
         } else {
             mouse::Interaction::Text
         }

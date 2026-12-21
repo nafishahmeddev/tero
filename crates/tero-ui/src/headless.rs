@@ -426,6 +426,42 @@ impl Scene<'_> {
         (tree, node)
     }
 
+    /// Draw `element` as the scene stands, with the pointer at `at`: its
+    /// widgets keep what earlier events left (a hover, a held key).
+    pub fn draw<M>(
+        &mut self,
+        mut element: Element<'_, M>,
+        at: iced::Point,
+        scale: f32,
+        theme: &Theme,
+    ) -> Frame {
+        let (tree, node) = self.show(&mut element);
+        let viewport = Rectangle::with_size(self.size);
+        let renderer = &mut self.canvas.renderer;
+        renderer.reset(viewport);
+        element.as_widget().draw(
+            &tree,
+            renderer,
+            theme,
+            &Style {
+                text_color: theme.colors.text,
+            },
+            Layout::new(&node),
+            mouse::Cursor::Available(at),
+            &viewport,
+        );
+        let physical = Size::new(
+            (self.size.width * scale).round() as u32,
+            (self.size.height * scale).round() as u32,
+        );
+        let rgba = renderer.screenshot(physical, scale, theme.colors.bg);
+        self.tree = Some(tree);
+        Frame {
+            size: physical,
+            rgba,
+        }
+    }
+
     /// Run `operation` over `element` to its end, as the runtime does.
     pub fn operate<M, T>(
         &mut self,

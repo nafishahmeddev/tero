@@ -14,6 +14,7 @@
 mod ai;
 mod copying;
 mod library;
+mod links;
 mod log_book;
 mod onboarding;
 mod prompts;
@@ -34,6 +35,7 @@ pub use ai::{
     Test as AiTest, target as ai_target,
 };
 pub use copying::CopyAnswer;
+pub use links::{icon as link_icon, opening, words as link_words};
 pub use reconnect::AwayMessage;
 pub use workspaces::{Rename, WorkspaceMessage};
 
@@ -144,6 +146,11 @@ pub enum Message {
     WindowFocus(bool),
     /// Look whether a quiet running command is asking something.
     Quiet,
+    /// Something happened to a link in a terminal.
+    Link(SessionId, tero_term::LinkEvent),
+    /// Open, or copy, the link the terminal's menu opened over.
+    OpenMenuLink(SessionId),
+    CopyMenuLink(SessionId),
     /// Your answer to a program's request to copy.
     CopyAnswer(SessionId, copying::CopyAnswer),
     /// A notification about this session was clicked.

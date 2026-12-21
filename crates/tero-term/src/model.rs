@@ -258,6 +258,75 @@ impl Terminal {
         self.watch.iter().flat_map(|w| w.ran.iter())
     }
 
+    /// The link at `column` of `line`: one a program set (OSC 8), else a
+    /// web address or a path the text shows. Text is read across the rows
+    /// a long line wraps onto. A relative path needs the folder the shell
+    /// reported.
+    pub fn link_at(&self, column: u16, line: i32) -> Option<crate::Link> {
+        use crate::links::{Found, find, resolved};
+        use crate::{Link, Target};
+        use alacritty_terminal::term::cell::Flags;
+        let grid = self.term.grid();
+        let top = -(grid.history_size() as i32);
+        let bottom = self.size.lines as i32 - 1;
+        let columns = self.size.columns;
+        let col = usize::from(column);
+        if line < top || line > bottom || col >= columns {
+            return None;
+        }
+        let wraps = |l: i32| {
+            grid[Line(l)][Column(columns - 1)]
+                .flags
+                .contains(Flags::WRAPLINE)
+        };
+        let mut first = line;
+        while first > top && wraps(first - 1) {
+            first -= 1;
+        }
+        let mut last = line;
+        while last < bottom && wraps(last) {
+            last += 1;
+        }
+        // The cells of the whole line, and where each is.
+        let cells: Vec<(i32, usize)> = (first..=last)
+            .flat_map(|l| (0..columns).map(move |c| (l, c)))
+            .collect();
+        let at = cells.iter().position(|p| *p == (line, col))?;
+        let cell = |i: usize| &grid[Line(cells[i].0)][Column(cells[i].1)];
+        let span = |start: usize, end: usize| {
+            let after = cells.get(end).copied().unwrap_or((last, columns));
+            (cells[start], after)
+        };
+        if let Some(set) = cell(at).hyperlink() {
+            let same = |i: usize| cell(i).hyperlink().as_ref() == Some(&set);
+            let start = (0..at).rev().take_while(|i| same(*i)).last().unwrap_or(at);
+            let end = (at..cells.len())
+                .take_while(|i| same(*i))
+                .last()
+                .map_or(at + 1, |i| i + 1);
+            let (start, end) = span(start, end);
+            return Some(Link {
+                start,
+                end,
+                target: Target::Url(set.uri().to_owned()),
+                set: true,
+            });
+        }
+        let text: Vec<char> = (0..cells.len()).map(|i| cell(i).c).collect();
+        let (start, end, found) = find(&text, at)?;
+        let target = match found {
+            Found::Url(u) => Target::Url(u),
+            Found::Path(p) => Target::Path(resolved(&p, self.folder())?),
+        };
+        let (start, end) = span(start, end);
+        Some(Link {
+            start,
+            end,
+            target,
+            set: false,
+        })
+    }
+
     /// The folder the shell said it is in.
     pub fn folder(&self) -> Option<&str> {
         self.watch.as_ref()?.folder.as_deref()
@@ -548,6 +617,40 @@ mod tests {
             scrollback: 100,
             ..Options::default()
         }
+    }
+
+    #[test]
+    fn a_link_is_what_a_program_set_else_what_the_text_shows() {
+        let mut t = Terminal::new(60, 5, small());
+        t.feed(b"\x1b]8;;https://tero.dev/docs\x1b\\the docs\x1b]8;;\x1b\\ and http://a.io/x\r\n");
+        let set = t.link_at(2, 0).expect("set link");
+        assert_eq!((set.start, set.end, set.set), ((0, 0), (0, 8), true));
+        assert_eq!(
+            set.target,
+            crate::Target::Url("https://tero.dev/docs".into())
+        );
+        let plain = t.link_at(16, 0).expect("written address");
+        assert_eq!(plain.target, crate::Target::Url("http://a.io/x".into()));
+        assert!(t.link_at(9, 0).is_none());
+        // A long address runs on over the rows it wraps onto.
+        let long = format!("https://tero.dev/{}", "a".repeat(100));
+        let mut w = Terminal::new(60, 5, small());
+        w.feed(long.as_bytes());
+        for (column, line) in [(3, 0), (10, 1)] {
+            let l = w.link_at(column, line).expect("the whole address");
+            assert_eq!(l.target, crate::Target::Url(long.clone()));
+            assert_eq!((l.start, l.end), ((0, 0), (1, 57)));
+            assert!(l.covers(1, 56) && !l.covers(1, 57));
+        }
+        // A relative path needs the shell's folder.
+        t.feed(b"see src/main.rs\r\n");
+        assert!(t.link_at(6, 1).is_none());
+        t.watch(true);
+        t.feed(b"\x1b]7;file://web-1/srv/app\x07");
+        assert_eq!(
+            t.link_at(6, 1).map(|l| l.target),
+            Some(crate::Target::Path("/srv/app/src/main.rs".into()))
+        );
     }
 
     #[test]

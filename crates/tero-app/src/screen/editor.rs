@@ -3,7 +3,7 @@
 //! new host is saved with Save or Connect.
 use super::appearance;
 use crate::look::LookEdit;
-use iced::widget::{column, row, rule};
+use iced::widget::{column, container, row, rule};
 use iced::{Length, alignment};
 use std::fmt;
 use tero_ai::AiPolicy;
@@ -573,14 +573,16 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe, defaults: Defaults) -> Element
                 }),
             ),
             form_setting(
-                "Copy from programs",
-                Some("Programs here may put text on your clipboard. They can never read it."),
-                segmented(
-                    &CopyPolicy::ALL.map(|p| (p, p.label())),
-                    form.copy,
-                    Message::Copy,
-                ),
+                "Shell reports its commands",
+                Some("Turn off if this host's shell doesn't start properly."),
+                switch(!form.plain_shell, Message::ShellReports),
             ),
+        ]
+        .spacing(tokens::form::FIELD_GAP),
+    );
+    let terminal = form_section(
+        Some("Terminal"),
+        column![
             form_setting(
                 "Notifications",
                 Some(follows(form.notify)),
@@ -592,15 +594,20 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe, defaults: Defaults) -> Element
                 }),
             ),
             form_setting(
-                "Shell reports its commands",
-                Some("Turn off if this host's shell doesn't start properly."),
-                switch(!form.plain_shell, Message::ShellReports),
+                "Copy from programs",
+                Some("Programs here may put text on your clipboard. They can never read it."),
+                container(select(
+                    CopyPolicy::ALL.to_vec(),
+                    Some(form.copy),
+                    Message::Copy,
+                ))
+                .width(tokens::field::SHORT),
             ),
         ]
         .spacing(tokens::form::FIELD_GAP),
     );
     let mut sections =
-        column![address, general, ssh, jump, staying].spacing(tokens::form::GROUP_GAP);
+        column![address, general, ssh, jump, staying, terminal].spacing(tokens::form::GROUP_GAP);
     let never = form.ai == AiPolicy::NeverSend;
     let mut ai = column![form_setting(
         "Never send to AI",

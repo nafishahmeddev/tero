@@ -2660,4 +2660,88 @@ mod watching {
             assert_eq!(toasts(&f).len(), 2, "refused without a word");
         }
     }
+
+    mod links {
+        use super::*;
+        use tero_term::Target;
+
+        /// A web address long enough to fill the terminal's first row.
+        fn address() -> String {
+            format!("https://tero.dev/{}", "a".repeat(400))
+        }
+
+        fn hovered(f: &Fixture, s: SessionId) -> Option<Target> {
+            let x = f.app.sessions.iter().find(|x| x.id == s)?;
+            x.link_hover.as_ref().map(|l| l.target.clone())
+        }
+
+        fn command(f: &mut Fixture, scene: &mut Scene<'_>, on: bool, at: Point) {
+            let m = if on {
+                Modifiers::COMMAND
+            } else {
+                Modifiers::empty()
+            };
+            let event = iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m));
+            let sent = scene.event(f.app.view(), event, at);
+            f.send(sent);
+        }
+
+        /// The first point down the middle of the pane where ⌘ shows a
+        /// link, moving the pointer there.
+        fn over_link(f: &mut Fixture, scene: &mut Scene<'_>, s: SessionId) -> Option<Point> {
+            let pane = f.bounds(scene, pane_mark(s));
+            let mut y = pane.y;
+            while y < pane.y + pane.height / 2.0 {
+                let p = Point::new(pane.center_x(), y);
+                f.pointer(scene, Mouse::CursorMoved { position: p }, p);
+                if hovered(f, s).is_some() {
+                    return Some(p);
+                }
+                y += tokens::space::XS;
+            }
+            None
+        }
+
+        #[test]
+        fn command_held_over_a_link_names_it_and_letting_go_hides_it() {
+            let Some(mut canvas) = Canvas::new() else {
+                return;
+            };
+            let mut scene = canvas.scene(WINDOW);
+            let (mut f, _, (_, b)) = two_tabs("link-hover");
+            prints(&mut f, b, &address());
+            let pane = f.bounds(&mut scene, pane_mark(b));
+            // Without ⌘ the pointer only points.
+            let p = pane.center();
+            f.pointer(&mut scene, Mouse::CursorMoved { position: p }, p);
+            assert_eq!(hovered(&f, b), None);
+            command(&mut f, &mut scene, true, p);
+            let on = over_link(&mut f, &mut scene, b).expect("a link under ⌘");
+            assert_eq!(hovered(&f, b), Some(Target::Url(address())));
+            command(&mut f, &mut scene, false, on);
+            assert_eq!(hovered(&f, b), None, "letting go of ⌘ hides it");
+        }
+
+        #[test]
+        fn the_menu_over_a_link_copies_it() {
+            let Some(mut canvas) = Canvas::new() else {
+                return;
+            };
+            let mut scene = canvas.scene(WINDOW);
+            let (mut f, _, (_, b)) = two_tabs("link-menu");
+            prints(&mut f, b, &address());
+            command(&mut f, &mut scene, true, Point::ORIGIN);
+            let on = over_link(&mut f, &mut scene, b).expect("a link");
+            command(&mut f, &mut scene, false, on);
+            f.pointer(&mut scene, Mouse::ButtonPressed(Button::Right), on);
+            let menu_link = |f: &Fixture| {
+                let x = f.app.sessions.iter().find(|x| x.id == b)?;
+                x.menu_link.as_ref().map(|l| l.target.clone())
+            };
+            assert_eq!(menu_link(&f), Some(Target::Url(address())));
+            f.send(vec![Message::CopyMenuLink(b)]);
+            assert_eq!(menu_link(&f), None);
+            assert!(f.app.toasts.iter().any(|t| t.title == "Copied"));
+        }
+    }
 }

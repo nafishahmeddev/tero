@@ -253,6 +253,42 @@ pub struct Browser {
     typing: Option<TypedPath>,
     /// A row being dragged, and from which side.
     dragging: Option<(Side, String)>,
+    /// A server path to show once its folder is listed (a link opened
+    /// from a terminal): a folder is opened, a file selected.
+    reveal: Option<String>,
+}
+
+/// Where a path a link asked for lands, once a folder is listed.
+#[derive(Debug, PartialEq, Eq)]
+enum Landing {
+    /// It is a folder: open it.
+    Open(String),
+    /// It is in this folder: select it, if it is there.
+    Select(Option<String>),
+}
+
+/// Where `path` lands when the folder `here`, holding `entries`, is
+/// listed; `None` while `here` is not the folder it is in.
+fn landing(path: &str, here: &str, entries: &[Entry]) -> Option<Landing> {
+    let (parent, name) = split_path(path)?;
+    if parent != here {
+        return None;
+    }
+    let found = entries.iter().find(|e| e.name == name);
+    Some(match found {
+        Some(e) if e.is_dir() => Landing::Open(format!("{}/{name}", here.trim_end_matches('/'))),
+        found => Landing::Select(found.map(|e| e.name.clone())),
+    })
+}
+
+/// The folder `path` is in, and its name there; `None` for `/`.
+pub fn split_path(path: &str) -> Option<(String, String)> {
+    let path = path.trim_end_matches('/');
+    let (parent, name) = path.rsplit_once('/')?;
+    (!name.is_empty()).then(|| {
+        let parent = if parent.is_empty() { "/" } else { parent };
+        (parent.to_owned(), name.to_owned())
+    })
 }
 
 impl Browser {
@@ -294,6 +330,7 @@ impl Browser {
             next_job: 0,
             typing: None,
             dragging: None,
+            reveal: None,
         };
         let list = browser.navigate(home);
         (browser, list)
@@ -366,6 +403,21 @@ impl Browser {
             .count()
     }
 
+    /// Show the server's `path`: its folder listed with it selected, or
+    /// opened if it is a folder. Waits for the connection if it is still
+    /// opening.
+    pub fn reveal(&mut self, path: String) -> Task<Message> {
+        let Some((parent, _)) = split_path(&path) else {
+            self.reveal = None;
+            return self.navigate(Location::Remote("/".into()));
+        };
+        self.reveal = Some(path);
+        if self.sftp().is_some() {
+            return self.navigate(Location::Remote(parent));
+        }
+        Task::none()
+    }
+
     fn navigate(&mut self, to: Location) -> Task<Message> {
         let side = to.side();
         let pane = self.pane_mut(side);
@@ -410,7 +462,11 @@ impl Browser {
                 self.remote = Remote::Ready(s);
                 let home = Location::Remote(home);
                 self.server.home = Some(home.clone());
-                return self.navigate(home);
+                let first = match self.reveal.as_deref().and_then(split_path) {
+                    Some((parent, _)) => Location::Remote(parent),
+                    None => home,
+                };
+                return self.navigate(first);
             }
             Message::Opened(Err(e)) => self.remote = Remote::Failed(e),
             Message::Listed(at, result) => {
@@ -427,6 +483,23 @@ impl Browser {
                             }
                             pane.entries = entries;
                             pane.error = None;
+                            // A path a link asked for: its folder is here.
+                            let landing = match (&self.reveal, &at) {
+                                (Some(path), Location::Remote(here)) => {
+                                    landing(path, here, &self.server.entries)
+                                }
+                                _ => None,
+                            };
+                            if landing.is_some() {
+                                self.reveal = None;
+                            }
+                            match landing {
+                                Some(Landing::Open(folder)) => {
+                                    return self.navigate(Location::Remote(folder));
+                                }
+                                Some(Landing::Select(name)) => self.server.selected = name,
+                                None => {}
+                            }
                         }
                         Err(e) => {
                             pane.entries.clear();
@@ -686,6 +759,49 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(name: &str, kind: Kind) -> Entry {
+        Entry {
+            name: name.into(),
+            kind,
+            size: 0,
+            modified: None,
+            permissions: None,
+        }
+    }
+
+    #[test]
+    fn a_path_splits_into_its_folder_and_name() {
+        assert_eq!(
+            split_path("/var/log/syslog"),
+            Some(("/var/log".into(), "syslog".into()))
+        );
+        assert_eq!(split_path("/etc/"), Some(("/".into(), "etc".into())));
+        assert_eq!(split_path("/"), None);
+    }
+
+    #[test]
+    fn a_linked_path_opens_a_folder_or_selects_a_file_where_it_is() {
+        let listed = [entry("syslog", Kind::File), entry("nginx", Kind::Dir)];
+        assert_eq!(
+            landing("/var/log/syslog", "/var/log", &listed),
+            Some(Landing::Select(Some("syslog".into())))
+        );
+        assert_eq!(
+            landing("/var/log/nginx", "/var/log", &listed),
+            Some(Landing::Open("/var/log/nginx".into()))
+        );
+        assert_eq!(
+            landing("/var/log/gone", "/var/log", &listed),
+            Some(Landing::Select(None)),
+            "the folder still shows"
+        );
+        assert_eq!(landing("/var/log/syslog", "/home", &listed), None);
+        assert_eq!(
+            landing("/etc", "/", &[entry("etc", Kind::Dir)]),
+            Some(Landing::Open("/etc".into()))
+        );
+    }
 
     #[test]
     fn a_typed_path_starts_at_home_the_root_or_the_folder_shown() {
