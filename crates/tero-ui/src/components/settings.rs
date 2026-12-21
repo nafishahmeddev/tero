@@ -35,6 +35,23 @@ fn row_of<'a, M: 'a>(
         .into()
 }
 
+/// [`setting_row`] led by the mark it is about (the activity a
+/// notification is for), so the row shows what it means.
+pub fn marked_setting_row<'a, M: 'a>(
+    mark: impl Into<Element<'a, M>>,
+    title: &'a str,
+    description: Option<&'a str>,
+    control: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    row![
+        container(mark.into()).center(tokens::size::TILE_XS),
+        row_of(title, description.map(Into::into), control.into())
+    ]
+    .spacing(tokens::space::MD)
+    .align_y(alignment::Vertical::Center)
+    .into()
+}
+
 /// [`setting_row`] with a description made up as it is drawn.
 pub fn setting_row_text<'a, M: 'a>(
     title: &'a str,

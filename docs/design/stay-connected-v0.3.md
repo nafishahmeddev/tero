@@ -97,7 +97,21 @@ late rather than not at all on Linux and Windows.
 ### What you see
 
 The scrollback stays. While Tero is reconnecting, the terminal stays on
-screen, takes no typing, and shows a bar under it:
+screen, takes no typing, and the pane gets a foot under a hairline. The
+foot leads with the way to the server drawn in one line (the connecting
+screen's route, small: this computer, each jump host, the server; names
+in tooltips), so it shows where the way broke, then the words, then the
+actions:
+
+| State | The way |
+| --- | --- |
+| Waiting before the next try | Reached up to the server; the last stretch red |
+| Trying | The stretch being reached carries the travelling pulse |
+| No network | Every stop quiet: this computer's side is down |
+| Waiting for you, or the server refused | Reached; refused shows the last stretch red |
+| Stopped after 15 minutes | The last stretch red |
+| Ended | No way: the server's quiet tile alone |
+
 
 | State | Bar text | Actions |
 | --- | --- | --- |
@@ -105,7 +119,7 @@ screen, takes no typing, and shows a bar under it:
 | Trying | "Reconnecting…" | Stop |
 | Waiting for no network | "No network. Reconnecting when it's back" | Stop |
 | Waiting for you (password) | "Enter the password to reconnect." with the password field inline and **Remember** | Reconnect · Stop |
-| Stopped | "Couldn't reconnect for 15 minutes." or another stop reason from the table above | Reconnect |
+| Stopped | "Couldn't reconnect for 15 minutes." or another stop reason from the table above ("api-prod-01 refused the sign-in.") | Reconnect |
 | Closed (no reconnect) | "Session ended (exit code 0)", "Session ended (signal TERM)" or "Session ended", as today | Reconnect |
 
 When it is back, a quiet divider sits between the old output and the
@@ -154,7 +168,11 @@ Reasons, in the log and in the session facts:
 
 Each tab, and each pane header in a split, shows what its session is
 doing. The connection dot stays as it is and the activity mark sits
-beside it. Only the most important mark shows.
+beside it. Only the most important mark shows. The marks follow one
+rule: **rings are what is still going on, dots are what happened.**
+A running command is a ring with a quarter turning slowly (still under
+reduced motion); when its program reports progress, the ring fills
+clockwise from the top in the progress's tone instead.
 
 | Activity | When it starts | When it clears | Order |
 | --- | --- | --- | --- |
@@ -180,7 +198,8 @@ program (alternate screen) never counts. Each part of this rule has a
 test with recorded output.
 
 Words, for tooltips and screen readers: "Waiting for you", "Failed
-(exit 2)", "Rang the bell", "Done", "New output", "Running".
+(exit 2)", "Rang the bell", "Done", "New output", "Running", and with
+progress "Running · 64 %", "Paused at 20 %", "Failed at 80 %".
 
 ## 3. System notifications
 
@@ -210,10 +229,12 @@ Open System Settings.
 
 | Where | Name | Values | Default |
 | --- | --- | --- | --- |
-| Settings › General › Notify me when | A long command ends | On / Off | On |
+| Settings › General › Notify me when | A long command ends ("After 10 seconds or more.") | On / Off | On |
 | | A command is waiting for me | On / Off | On |
-| | A program rings the bell | On / Off | On |
-| | A program sends a notification | On / Off | On |
+| | A program rings the bell, or sends a notification | On / Off | On |
+
+Each row leads with the tab mark it is about (Done, Waiting for you,
+Rang), so the setting shows what it means.
 | Host editor › Terminal | Notifications | A switch that follows Settings until changed | As in Settings |
 
 Platforms: macOS uses the user-notification framework through Tero's
@@ -235,9 +256,9 @@ reader (the terminal engine drops it), alongside OSC 133.
 | 3 | Busy, no amount | A moving bar |
 | 4;n | Paused | The bar in the warning tone, n % |
 
-Values above 100 count as 100. A tab shows the number after its title
-("build-01 64 %"); a line along a tab's foot would read as the line of
-the tab in front. The pane in front shows a thin line along its top,
+Values above 100 count as 100. A tab shows it in its running ring (see
+2), and the number in its tooltip; a line along a tab's foot would read
+as the line of the tab in front. The pane in front shows a thin line along its top,
 and the pane facts show "Progress 45 %". It clears on state 0, when the command ends, and when the
 connection is lost.
 
@@ -293,14 +314,14 @@ clipboard.
 
 | Host setting | What happens |
 | --- | --- |
-| Ask (default) | A bar in the pane: "web-1 wants to copy 2.1 KB to your clipboard." with Allow · Always allow for this host · Don't allow |
+| Ask (default) | A card over the foot of the pane: "web-1 wants to copy 2.1 KB to your clipboard.", then a glimpse of the text in the terminal's type (its first 3 lines with words, each cut at 48 characters, then "5 more lines"), then Allow · Always allow for this host · Don't allow |
 | Allow | Copied, and a toast says "Copied from web-1" |
 | Never | Refused without asking |
 
 - Requests to **read** the clipboard are always refused (P5).
 - More than 1 MB is refused: "web-1 tried to copy more than 1 MB."
-- While a bar is open, a newer request replaces the older one.
-- The bar closes when the session ends.
+- While a card is open, a newer request replaces the older one.
+- The card closes when the session ends.
 
 The setting is in Host editor › Terminal, named "Copy from programs",
 with "Programs here may put text on your clipboard. They can never read
@@ -321,7 +342,11 @@ colours, so it fits every scheme in Night and Day.
 - At most 32 words per look.
 
 Where: the look editor (Settings › Appearance, and the host's own
-look), as a new section, Highlight words.
+look), as a new section, Highlight words. The list is drawn on the
+scheme's own background, each word in its colour as it will look, with
+the four colours beside it as dots (the chosen one ringed in the
+scheme's text colour) and a remove. Under it: "Add a word", and "Add
+errors and warnings" while the preset isn't all there.
 
 ## 9. Check for updates
 

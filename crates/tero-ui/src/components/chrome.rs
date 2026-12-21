@@ -22,10 +22,8 @@ use iced::{Length, alignment};
 /// A tab out of sight says what its session did since it was last seen
 /// ([`ChromeTab::activity`]): a mark in the close button's place, which
 /// the button covers under the pointer; the tab in front shows none,
-/// since its pane is in view. A program's progress
-/// ([`ChromeTab::progress`]) is its number after the title ("64 %"): a
-/// line along the foot would read as the Sapphire line of the tab in
-/// front.
+/// since its pane is in view. A running command's progress fills its
+/// ring there, and the tooltip says the number.
 ///
 /// [`CHROME_TAB_MIN`]: tokens::layout::CHROME_TAB_MIN
 /// [`CHROME_TAB_MAX`]: tokens::layout::CHROME_TAB_MAX
@@ -110,20 +108,6 @@ impl<'a, M> ChromeTab<'a, M> {
     /// What its session did out of sight; shown while the tab rests.
     pub fn activity(mut self, a: Option<super::Activity>) -> Self {
         self.activity = a;
-        self
-    }
-
-    /// A program's progress: its number joins the tail ("64 %"). Busy
-    /// and failed have no number; the activity mark tells them.
-    pub fn progress(mut self, p: Option<super::Progress>) -> Self {
-        if let Some(n) = p.and_then(super::Progress::number) {
-            let number = format!("{n} %");
-            self.tail = if self.tail.is_empty() {
-                number
-            } else {
-                format!("{} {number}", self.tail)
-            };
-        }
         self
     }
 

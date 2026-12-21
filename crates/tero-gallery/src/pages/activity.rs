@@ -7,13 +7,14 @@ use crate::metrics;
 use iced::widget::{column, container, row, space, stack};
 use iced::{Length, alignment};
 use tero_ui::components::{
-    Activity, Button, ChromeTab, Presence, PreviewLine, Progress, Size, TextField, activity, check,
-    form_section, form_setting, pane_frame, progress_line, segmented, select, session_bar,
-    session_divider, session_question, setting_row, settings_group, switch, tag_input,
-    terminal_flow, terminal_lines, terminal_preview, typography,
+    Activity, Button, ChromeTab, Hop, Hue, PreviewLine, Progress, Size, Stop, TextField, TileSize,
+    activity, check, form_section, form_setting, glimpse, highlight_list, marked_setting_row,
+    pane_frame, progress_line, quiet_tile, route_line, select, session_bar, session_divider,
+    session_question, setting_row, settings_group, switch, terminal_flow, terminal_lines,
+    terminal_preview, typography,
 };
 use tero_ui::style::container::Class as Box_;
-use tero_ui::{Element, Glyph, Icon, OsMark, Theme, tokens, wear};
+use tero_ui::{Element, Glyph, Icon, OsMark, Theme, Tone, tokens, wear};
 
 type Line = PreviewLine<'static>;
 
@@ -41,6 +42,17 @@ const EDITING: &[Line] = &[
     &[("-- VISUAL LINE --", None, true)],
 ];
 
+/// What the editor would copy: the server block it has selected.
+const COPIED: &str = "server {
+    listen 443 ssl;
+    server_name api.example.com;
+    root /srv/api/public;
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+";
+
 const BUILD: &[Line] = &[
     &[
         ("deploy@build-01", Some(2), true),
@@ -51,23 +63,37 @@ const BUILD: &[Line] = &[
     &[("[######################            ] 64 %", Some(4), false)],
 ];
 
-/// Every activity mark with its words.
+/// Every activity mark with its words: rings for what is still going
+/// on, dots for what happened.
 fn marks() -> Element<'static, Message> {
-    let all = [
-        Activity::Waiting,
-        Activity::Failed(2),
-        Activity::Rang,
-        Activity::Done,
-        Activity::NewOutput,
-        Activity::Running,
-    ];
-    row(all.into_iter().map(|a| {
-        row![activity(a), typography::small(a.words())]
-            .spacing(tokens::space::SM)
-            .align_y(alignment::Vertical::Center)
-            .into()
-    }))
-    .spacing(tokens::space::XL)
+    let line = |all: Vec<Activity>| -> Element<'static, Message> {
+        row(all.into_iter().map(|a| {
+            row![activity(a), typography::small(a.words())]
+                .spacing(tokens::space::SM)
+                .align_y(alignment::Vertical::Center)
+                .into()
+        }))
+        .spacing(tokens::space::XL)
+        .into()
+    };
+    column![
+        typography::caption("Still going"),
+        line(vec![
+            Activity::Running(None),
+            Activity::Running(Some(Progress::Value(64))),
+            Activity::Running(Some(Progress::Paused(20))),
+            Activity::Running(Some(Progress::Error(Some(80)))),
+        ]),
+        typography::caption("Happened"),
+        line(vec![
+            Activity::Waiting,
+            Activity::Failed(2),
+            Activity::Rang,
+            Activity::Done,
+            Activity::NewOutput,
+        ]),
+    ]
+    .spacing(tokens::space::MD)
     .into()
 }
 
@@ -87,22 +113,19 @@ fn tabs() -> Element<'static, Message> {
     let strip = row![
         tab("api-prod-01", ubuntu(), true).view(width),
         tab("build-01", debian(), false)
-            .activity(Some(Activity::Running))
-            .progress(Some(Progress::Value(64)))
+            .activity(Some(Activity::Running(Some(Progress::Value(64)))))
             .view(width),
         tab("db-primary", debian(), false)
             .activity(Some(Activity::Waiting))
             .view(width),
         tab("deploy", ubuntu(), false)
             .activity(Some(Activity::Failed(1)))
-            .progress(Some(Progress::Error(Some(80))))
             .view(width),
         tab("staging", ubuntu(), false)
             .activity(Some(Activity::Done))
             .view(width),
         tab("bastion", debian(), false)
-            .activity(Some(Activity::NewOutput))
-            .progress(Some(Progress::Busy))
+            .activity(Some(Activity::Running(None)))
             .view(width),
     ]
     .spacing(tokens::space::XS)
@@ -141,53 +164,55 @@ fn lines(theme: &Theme, l: &'static [Line]) -> Element<'static, Message> {
     terminal_lines(theme, l)
 }
 
-/// A pane: its terminal, and under it the line it has while its
-/// connection is away.
-fn pane(theme: &Theme, bar: Element<'static, Message>) -> Element<'static, Message> {
+/// The way to api-prod-01 through bastion, each hop where `hops` says.
+fn way(hops: [Hop; 3]) -> Element<'static, Message> {
+    let stop = |glyph: Glyph, tone, label: &str, hop| Stop {
+        glyph,
+        tone,
+        label: label.into(),
+        hop,
+    };
+    route_line(vec![
+        stop(
+            Icon::ThisComputer.into(),
+            Tone::Accent,
+            "This computer",
+            hops[0],
+        ),
+        stop(Glyph::Os(OsMark::Debian), Tone::Neutral, "bastion", hops[1]),
+        stop(
+            Glyph::Os(OsMark::Ubuntu),
+            Tone::Neutral,
+            "api-prod-01",
+            hops[2],
+        ),
+    ])
+}
+
+/// A pane whose connection is away: its terminal as it was, and its foot.
+fn pane(theme: &Theme, foot: Element<'static, Message>, tall: bool) -> Element<'static, Message> {
     let term = wear(
         theme.in_terminal(&theme.terminal),
         terminal_flow(theme, vec![lines(theme, EARLIER)]),
     );
-    column![
-        container(pane_frame(term, true)).height(metrics::TERMINAL_SAMPLE_HEIGHT),
-        bar
-    ]
-    .spacing(tokens::space::SM)
-    .into()
+    let body = column![container(term).height(Length::Fill), foot];
+    let frame = container(pane_frame(body, true));
+    if tall {
+        frame.height(metrics::TERMINAL_SAMPLE_HEIGHT).into()
+    } else {
+        frame.height(tokens::layout::SESSION_FOOT).into()
+    }
 }
 
-fn now_and_stop() -> Vec<Element<'static, Message>> {
-    vec![
-        Button::secondary("Reconnect now")
-            .size(Size::Md)
-            .on_press(Message::Noop)
-            .into(),
-        Button::ghost("Stop")
-            .size(Size::Md)
-            .on_press(Message::Noop)
-            .into(),
-    ]
+fn btn(b: Button<'static, Message>) -> Element<'static, Message> {
+    b.size(Size::Md).on_press(Message::Noop).into()
 }
 
-/// The line under a terminal, in each state.
-fn bars() -> Element<'static, Message> {
-    let stop = || -> Vec<Element<'static, Message>> {
-        vec![
-            Button::ghost("Stop")
-                .size(Size::Md)
-                .on_press(Message::Noop)
-                .into(),
-        ]
-    };
-    let reconnect = || -> Vec<Element<'static, Message>> {
-        vec![
-            Button::secondary("Reconnect")
-                .size(Size::Md)
-                .icon(Icon::Connect)
-                .on_press(Message::Noop)
-                .into(),
-        ]
-    };
+/// The foot in each state, the way drawn where it matters.
+fn bars(theme: &Theme) -> Element<'static, Message> {
+    use Hop::{Ahead, Failed, Now, Reached};
+    let stop = || vec![btn(Button::ghost("Stop"))];
+    let reconnect = || vec![btn(Button::secondary("Reconnect").icon(Icon::Connect))];
     let password = row![
         TextField::new("Password", "")
             .secure(true)
@@ -196,51 +221,45 @@ fn bars() -> Element<'static, Message> {
     ]
     .spacing(tokens::space::MD)
     .align_y(alignment::Vertical::Center);
-    let ask: Vec<Element<'static, Message>> = vec![
-        Button::primary("Reconnect")
-            .size(Size::Md)
-            .on_press(Message::Noop)
-            .into(),
-        Button::ghost("Stop")
-            .size(Size::Md)
-            .on_press(Message::Noop)
-            .into(),
-    ];
-    column![
-        session_bar(Presence::Working, "Reconnecting…", None, stop()),
+    let feet = [
+        session_bar(way([Reached, Reached, Now]), "Reconnecting…", None, stop()),
         session_bar(
-            Presence::Working,
+            way([Ahead, Ahead, Ahead]),
             "No network. Reconnecting when it's back",
             None,
-            stop()
+            stop(),
         ),
         session_bar(
-            Presence::NeedsYou,
+            way([Reached, Reached, Reached]),
             "Enter the password to reconnect.",
             Some(password.into()),
-            ask
+            vec![
+                btn(Button::primary("Reconnect")),
+                btn(Button::ghost("Stop")),
+            ],
         ),
         session_bar(
-            Presence::Failed,
+            way([Reached, Reached, Failed]),
             "Couldn't reconnect for 15 minutes.",
             None,
-            reconnect()
+            reconnect(),
         ),
         session_bar(
-            Presence::Failed,
-            "The server refused the sign-in.",
+            way([Reached, Reached, Failed]),
+            "api-prod-01 refused the sign-in.",
             None,
-            reconnect()
+            reconnect(),
         ),
         session_bar(
-            Presence::Idle,
+            quiet_tile(Glyph::Os(OsMark::Ubuntu), TileSize::Xs),
             "Session ended (exit code 0)",
             None,
-            reconnect()
+            reconnect(),
         ),
-    ]
-    .spacing(tokens::space::LG)
-    .into()
+    ];
+    column(feet.into_iter().map(|f| pane(theme, f, false)))
+        .spacing(tokens::space::MD)
+        .into()
 }
 
 /// The terminal after a reconnect: the old output, the divider, the new
@@ -272,6 +291,7 @@ fn asks_to_copy(theme: &Theme) -> Element<'static, Message> {
     );
     let question = session_question(
         "web-1 wants to copy 2.1 KB to your clipboard.",
+        Some(glimpse(COPIED, 3, 48)),
         vec![
             Button::primary("Allow")
                 .size(Size::Md)
@@ -327,14 +347,24 @@ fn settings() -> Element<'static, Message> {
     let notify = settings_group(
         "Notify me when",
         [
-            setting_row(
+            marked_setting_row(
+                activity(Activity::Done),
                 "A long command ends",
                 Some("After 10 seconds or more."),
                 on(),
             ),
-            setting_row("A command is waiting for me", None, on()),
-            setting_row("A program rings the bell", None, on()),
-            setting_row("A program sends a notification", None, on()),
+            marked_setting_row(
+                activity(Activity::Waiting),
+                "A command is waiting for me",
+                None,
+                on(),
+            ),
+            marked_setting_row(
+                activity(Activity::Rang),
+                "A program rings the bell, or sends a notification",
+                None,
+                on(),
+            ),
         ],
     );
     let off = settings_group(
@@ -408,51 +438,29 @@ fn host_editor() -> Element<'static, Message> {
         .into()
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Hue {
-    Red,
-    Yellow,
-    Green,
-    Blue,
-}
-
-const WORDS: [&str; 4] = ["error", "failed", "warning", "connection refused"];
-
 /// The look editor's Highlight words section, and its preview.
 fn highlights(theme: &Theme) -> Element<'static, Message> {
-    let words: &'static [String] = Box::leak(WORDS.map(String::from).to_vec().into_boxed_slice());
-    let tone = |w: &str| {
-        if w.starts_with("warn") {
-            tero_ui::Tone::Warning
-        } else {
-            tero_ui::Tone::Danger
-        }
-    };
+    let words = [
+        ("error", Hue::Red),
+        ("failed", Hue::Red),
+        ("connection refused", Hue::Red),
+        ("warning", Hue::Yellow),
+    ];
+    let add = row![
+        TextField::new("Add a word", "").on_input(|_| Message::Noop),
+        Button::ghost("Add errors and warnings").on_press(Message::Noop),
+    ]
+    .spacing(tokens::space::SM)
+    .align_y(alignment::Vertical::Center);
     let editor = column![
-        row![
-            segmented(
-                &[
-                    (Hue::Red, "Red"),
-                    (Hue::Yellow, "Yellow"),
-                    (Hue::Green, "Green"),
-                    (Hue::Blue, "Blue")
-                ],
-                Hue::Red,
-                |_| Message::Noop,
-            ),
-            space::horizontal(),
-            Button::ghost("Add errors and warnings").on_press(Message::Noop),
-        ]
-        .align_y(alignment::Vertical::Center),
-        tag_input(
-            words,
-            "",
-            tone,
-            |_| Message::Noop,
-            Message::Noop,
+        highlight_list(
+            &theme.terminal,
+            &words,
+            |_, _| Message::Noop,
             |_| Message::Noop
         ),
-        typography::small("Whole words, any case. The colours are the scheme's own."),
+        add,
+        typography::small("Whole words, any case, in the scheme's own colours."),
     ]
     .spacing(tokens::form::FIELD_GAP);
     const SAMPLE: &[Line] = &[
@@ -501,14 +509,18 @@ pub fn page(theme: &Theme) -> Element<'static, Message> {
             pane(
                 theme,
                 session_bar(
-                    Presence::Working,
+                    way([Hop::Reached, Hop::Reached, Hop::Failed]),
                     "Connection lost. Reconnecting in 8 s",
                     None,
-                    now_and_stop()
-                )
+                    vec![
+                        btn(Button::secondary("Reconnect now")),
+                        btn(Button::ghost("Stop"))
+                    ],
+                ),
+                true
             )
         ),
-        demo("The line under a terminal", bars()),
+        demo("The foot of a pane that isn't live", bars(theme)),
         demo("After a reconnect", reconnected(theme)),
         demo("A program asks to copy", asks_to_copy(theme)),
         demo("Settings", settings()),

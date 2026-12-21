@@ -73,6 +73,34 @@ pub fn route<'a, M: 'a>(stops: Vec<Stop>) -> Element<'a, M> {
     r.width(Length::Fill).into()
 }
 
+/// The same way in one line, for the foot of a terminal whose connection
+/// is away: small tiles joined by short stretches, the names in tooltips.
+/// It shows where the way broke (on this computer's side, or past it) and
+/// a try under way travelling the stretch it is reaching.
+pub fn route_line<'a, M: 'a>(stops: Vec<Stop>) -> Element<'a, M> {
+    let mut r = row![].align_y(alignment::Vertical::Center);
+    for (i, s) in stops.into_iter().enumerate() {
+        if i > 0 {
+            r = r.push(
+                container(Element::new(Link { hop: s.hop }))
+                    .width(tokens::layout::ROUTE_LINE_LINK)
+                    .center_y(tokens::size::TILE_XS),
+            );
+        }
+        let face: Element<'a, M> = match s.hop {
+            Hop::Ahead => quiet_tile(s.glyph, TileSize::Xs),
+            _ => tile(s.glyph, s.tone, TileSize::Xs),
+        };
+        r = r.push(super::tip(
+            face,
+            s.label,
+            iced::widget::tooltip::Position::Top,
+        ));
+    }
+    // The stops and their stretches join on purpose: one line.
+    container(r).id(crate::headless::JOINED).into()
+}
+
 /// The stretch of line between two stops.
 struct Link {
     hop: Hop,

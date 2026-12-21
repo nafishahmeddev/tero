@@ -414,17 +414,21 @@ whatever the app's look is.
 
 Parts for a session whose connection comes and goes, and for what a
 session did out of sight (plan: design/stay-connected-v0.3.md; gallery
-page "Staying connected").
+page "Staying connected"). They are built from parts Tero already has,
+so they read as Tero's own: the connecting screen's route, the status
+dot's box, the scheme's own colours.
 
 | Part | What it is |
 | --- | --- |
-| `activity` (`Activity`) | A mark in a status dot's box: waiting for you (warning, with a halo, as "needs you"), failed (danger), rang (accent), done (success), new output (muted dot), running (a muted 1.5 px ring, the icons' line weight). Each has its words (`Activity::words`), shown as the tab's tooltip. |
+| `activity` (`Activity`) | One rule: **rings are what is still going on, dots are what happened.** Running is a ring in the dot's box with a quarter turning slowly (1.8 s; resting at the top under reduced motion); with progress the ring fills clockwise from the top in the progress's tone. Waiting for you (warning, with a halo), failed (danger), rang (accent), done (success), new output (muted) are dots. Each has its words (`Activity::words`), shown as the tooltip. |
 | `ChromeTab::activity` | A tab at rest shows the most pressing mark in its close button's place; the button covers it under the pointer. The tab in front shows none: its pane is in view. |
-| `ChromeTab::progress` | A program's percent joins the tab's tail ("build-01 64 %"). Not a line at the foot: that reads as the line of the tab in front. |
-| `progress_line` (`Progress`) | 2 px along the top of the pane in front: the accent filled to the amount, the danger tone when failed, the warning tone when paused, and a 30 % segment sweeping across (1.6 s) when busy with no amount. It rests mid-line under reduced motion, and asks for frames only while busy and on screen. |
-| `session_bar` | The line under a terminal that isn't live: a status dot, the words, an optional field, then its actions, all at the 32 control height. It shows only while no shell is attached, so it never resizes a program. |
+| `progress_line` (`Progress`) | 2 px along the top of the pane in front: the accent filled to the amount, danger when failed, warning when paused, and a 30 % segment sweeping (1.6 s) when busy with no amount. |
+| `route_line` | The connecting screen's route in one line: extra-small tiles joined by 32 px stretches, names in tooltips. A reached stretch is the accent, a failed one danger, the one being reached carries the travelling pulse; stops not reached are quiet tiles. |
+| `session_bar` | The foot of a pane that isn't live, under a hairline that joins it to the terminal, the control height plus 8 above and below: the lead (`route_line`, or a quiet tile when the way doesn't matter), body text in the secondary colour, a field, then the actions. It shows only while no shell is attached, so it never resizes a program. |
 | `session_divider` | Between output from before a reconnect and after it: small muted words at the left, then a hairline. |
-| `session_question` | A program's question over the foot of a live terminal (copy to the clipboard): a raised card at the bottom right that hugs its answers, up to 480. It floats, so the program keeps its size. |
+| `session_question` + `glimpse` | A program's question over the foot of a live terminal: a raised card at the bottom right that hugs its answers, up to 480, with a sunken code strip showing what it concerns (the first 3 lines with words, "N more lines"). |
+| `marked_setting_row` | A settings row led by the mark it is about (the notification rows), so the row shows its meaning. |
+| `highlight_list` (`Hue`) | Highlight words drawn on the scheme's own background, each in its colour as it will look; the scheme's red, yellow, green and blue as 12 px dots beside it, the chosen one ringed (2 px, a 2 px gap) in the scheme's text colour. |
 
 ## Motion
 

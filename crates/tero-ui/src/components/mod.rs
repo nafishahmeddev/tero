@@ -50,6 +50,7 @@ mod question;
 mod quick_connect;
 mod reach;
 pub use reach::{Reachable, reachable};
+mod highlight;
 mod progress_line;
 mod route;
 mod segmented;
@@ -105,6 +106,7 @@ pub use empty_state::empty_state;
 pub use file_list::{FileColumns, FileKind, FileRow, file_header};
 pub use ghost::{drag_ghost, with_ghost};
 pub use header_band::header_band;
+pub use highlight::{Hue, highlight_list};
 pub use inline::{ask_hint, fix_hint, go_on_hint, prompt_hint};
 pub use input::{TextField, search_field};
 pub use kbd::{kbd, keycaps};
@@ -121,13 +123,13 @@ pub use pressable::Pressable;
 pub use progress_line::{Progress, progress_line};
 pub use question::QuestionField;
 pub use quick_connect::quick_connect;
-pub use route::{Hop, Stop, route};
+pub use route::{Hop, Stop, route, route_line};
 pub use segmented::{PaneChoice, icon_toggle, pane_switcher, segmented};
 pub use select::select;
-pub use session_bar::{session_bar, session_divider, session_question};
+pub use session_bar::{glimpse, session_bar, session_divider, session_question};
 pub use settings::{
-    compact_setting_row, form_setting, setting_row, setting_row_text, settings_group, stepper,
-    switch,
+    compact_setting_row, form_setting, marked_setting_row, setting_row, setting_row_text,
+    settings_group, stepper, switch,
 };
 pub use setup::{choice_row, feature_line, notice, segment_meter, shortcut_line};
 pub use side_pane::{SidePane, form_section, inline_field};

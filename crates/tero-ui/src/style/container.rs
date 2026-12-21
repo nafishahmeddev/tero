@@ -113,6 +113,14 @@ pub enum Class {
     Hairline,
     /// A scheme thumbnail: its background, a hairline frame.
     Thumb(Color),
+    /// Text in a colour of the person's scheme (a highlight word as it
+    /// will look), no surface of its own.
+    Ink(Color),
+    /// A colour to choose, as a round dot; `ring` circles the chosen one.
+    ColourDot {
+        fill: Color,
+        ring: Option<Color>,
+    },
     /// Neutral outlined block with a given corner radius (shape previews).
     Shape(f32),
 }
@@ -376,6 +384,21 @@ impl Catalog for Theme {
             Class::Bar(col) => Style {
                 background: bg(*col),
                 border: border::rounded(radius::FULL),
+                ..Style::default()
+            },
+            Class::Ink(col) => Style {
+                text_color: Some(*col),
+                ..Style::default()
+            },
+            Class::ColourDot { fill, ring } => Style {
+                background: bg(*fill),
+                border: border::rounded(radius::FULL)
+                    .color(ring.unwrap_or(Color::TRANSPARENT))
+                    .width(if ring.is_some() {
+                        tokens::size::COLOUR_DOT_RING
+                    } else {
+                        0.0
+                    }),
                 ..Style::default()
             },
             Class::Thumb(col) => Style {

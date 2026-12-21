@@ -410,6 +410,9 @@ pub mod layout {
     /// The widest a question a program raised gets over its terminal:
     /// its words and three answers on one line.
     pub const SESSION_QUESTION_MAX: f32 = 480.0;
+    /// The foot under a terminal that isn't live: the control height and
+    /// a small gap above and below.
+    pub const SESSION_FOOT: f32 = super::control::FIELD + 2.0 * super::space::SM;
     /// Scrolling list inside a picker dialog.
     pub const PICKER_HEIGHT: f32 = 320.0;
     /// A column of setting rows at its widest.
@@ -440,6 +443,9 @@ pub mod layout {
     pub const CONNECT_WIDTH: f32 = 400.0;
     /// A stop's label under its tile on a route.
     pub const ROUTE_LABEL: f32 = 72.0;
+    /// A stretch of the one-line route under a terminal: room for a
+    /// 16 px line and the pulse between its gaps.
+    pub const ROUTE_LINE_LINK: f32 = 32.0;
     /// A split pane's head row: one control high.
     pub const PANE_HEADER_HEIGHT: f32 = 32.0;
     /// Key column in key/value detail lists.
@@ -490,6 +496,10 @@ pub mod size {
     pub const ACTIVITY_RING: f32 = 1.5;
     /// The progress line along the top of the pane in front.
     pub const PROGRESS_LINE: f32 = 2.0;
+    /// A colour to choose (a highlight's), and the ring round the chosen
+    /// one, in the scheme's text colour.
+    pub const COLOUR_DOT: f32 = 12.0;
+    pub const COLOUR_DOT_RING: f32 = 2.0;
     /// The halo around a live or working status dot, each side.
     pub const STATUS_RING: f32 = 3.0;
     /// The card-coloured ring that cuts a badge dot out of its tile.
@@ -625,6 +635,10 @@ pub mod inset {
     pub const SWATCH_LABEL: [f32; 2] = [2.0, 4.0];
     pub const CRUMB: [f32; 2] = [3.0, 6.0];
     pub const TOAST: [f32; 2] = [12.0, 16.0];
+    /// The glimpse of text in a program's question: a code strip.
+    pub const GLIMPSE: [f32; 2] = [8.0, 12.0];
+    /// A highlight word's row, on the scheme's background.
+    pub const HIGHLIGHT_ROW: [f32; 2] = [2.0, 8.0];
     pub const STATUS_BAR: [f32; 2] = [6.0, 16.0];
     /// A split pane's head, and its terminal below it: one left edge.
     pub const PANE_HEADER: [f32; 2] = [0.0, 12.0];
@@ -683,6 +697,9 @@ pub mod motion {
     pub const PULSE: Duration = Duration::from_millis(1400);
     /// One sweep of a progress line that has no amount.
     pub const SWEEP: Duration = Duration::from_millis(1600);
+    /// One turn of a running command's ring when it reports no amount:
+    /// slow enough to read as "still going", not as "loading".
+    pub const SPIN: Duration = Duration::from_millis(1800);
     /// One run of the connecting pulse along a route's line.
     pub const TRAVEL: Duration = Duration::from_millis(1200);
 

@@ -3,16 +3,19 @@
 //! you (solid amber with a halo) or failed (red).
 //!
 //! A session's activity has marks of its own, in the same box: see
-//! [`Activity`].
+//! [`Activity`]. Rings are what is still going on (a command running, a
+//! program's progress); dots are what happened.
 //!
 //! The pulse is drawn by the widget itself and asks for frames only while
 //! a pulsing dot is on screen, so an idle window draws nothing.
 use crate::{Theme, Tone, tokens};
+use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::widget::Tree;
 use iced::advanced::{Clipboard, Shell, Widget, mouse};
-use iced::{Element, Length, Point, Rectangle, Renderer, Size, border, window};
+use iced::widget::canvas::{Frame, LineCap, Path, Stroke, path::Arc};
+use iced::{Element, Length, Point, Radians, Rectangle, Renderer, Size, Vector, border, window};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -61,8 +64,8 @@ pub enum Activity {
     Done,
     /// Output arrived.
     NewOutput,
-    /// A command is running.
-    Running,
+    /// A command is running, with the progress its program reports.
+    Running(Option<super::Progress>),
 }
 
 impl Activity {
@@ -74,7 +77,7 @@ impl Activity {
             Activity::Rang => 2,
             Activity::Done => 3,
             Activity::NewOutput => 4,
-            Activity::Running => 5,
+            Activity::Running(_) => 5,
         }
     }
 
@@ -91,7 +94,11 @@ impl Activity {
             Activity::Rang => "Rang the bell".into(),
             Activity::Done => "Done".into(),
             Activity::NewOutput => "New output".into(),
-            Activity::Running => "Running".into(),
+            Activity::Running(None | Some(super::Progress::Busy)) => "Running".into(),
+            Activity::Running(Some(p @ super::Progress::Value(_))) => {
+                format!("Running · {}", p.words())
+            }
+            Activity::Running(Some(p)) => p.words(),
         }
     }
 }
@@ -192,10 +199,18 @@ impl<M> Widget<M, Theme, Renderer> for Dot {
         shell: &mut Shell<'_, M>,
         _viewport: &Rectangle,
     ) {
-        if let (
-            Kind::Presence(Presence::Working),
-            iced::Event::Window(window::Event::RedrawRequested(_)),
-        ) = (&self.kind, event)
+        let moving = match self.kind {
+            Kind::Presence(Presence::Working) => true,
+            Kind::Activity(Activity::Running(None | Some(super::Progress::Busy))) => {
+                !tokens::motion::reduced()
+            }
+            _ => false,
+        };
+        if moving
+            && matches!(
+                event,
+                iced::Event::Window(window::Event::RedrawRequested(_))
+            )
         {
             shell.request_redraw();
         }
@@ -239,23 +254,8 @@ impl<M> Widget<M, Theme, Renderer> for Dot {
             Kind::Activity(a) => {
                 let c = &theme.colors;
                 match a {
-                    Activity::Running => {
-                        // A ring, not a dot: going on, nothing to see yet.
-                        renderer.fill_quad(
-                            Quad {
-                                bounds: Rectangle {
-                                    x: center.x - dot,
-                                    y: center.y - dot,
-                                    width: dot * 2.0,
-                                    height: dot * 2.0,
-                                },
-                                border: border::rounded(dot)
-                                    .width(tokens::size::ACTIVITY_RING)
-                                    .color(c.text_muted),
-                                ..Quad::default()
-                            },
-                            iced::Color::TRANSPARENT,
-                        );
+                    Activity::Running(p) => {
+                        ring_mark(renderer, theme, layout.bounds(), p);
                     }
                     Activity::NewOutput => circle(renderer, center, dot, c.text_muted),
                     Activity::Waiting => {
@@ -292,6 +292,73 @@ impl<M> Widget<M, Theme, Renderer> for Dot {
     }
 }
 
+/// A ring for a running command: a faint track, and on it either the
+/// share its program reports, filled clockwise from the top in the
+/// progress's tone, or, with no amount, a quarter turning (resting at
+/// the top under reduced motion).
+fn ring_mark(
+    renderer: &mut Renderer,
+    theme: &Theme,
+    bounds: Rectangle,
+    progress: Option<super::Progress>,
+) {
+    // The ring fills the dot's box (the dot and its halo's room), so a
+    // ring and a dot weigh the same beside each other.
+    let width = tokens::size::ACTIVITY_RING;
+    let r = extent() / 2.0 - width / 2.0;
+    let mut frame = Frame::new(renderer, bounds.size());
+    let center = frame.center();
+    let stroke = |color| {
+        Stroke::default()
+            .with_width(width)
+            .with_color(color)
+            .with_line_cap(LineCap::Round)
+    };
+    frame.stroke(&Path::circle(center, r), stroke(theme.colors.border));
+    let top = -std::f32::consts::FRAC_PI_2;
+    let (from, sweep, color) = match progress.and_then(super::Progress::share) {
+        Some(share) => {
+            let tone = progress.map_or(Tone::Accent, super::Progress::tone);
+            (top, share, theme.tone(tone).solid)
+        }
+        None => {
+            let turn = if tokens::motion::reduced() {
+                0.0
+            } else {
+                spin(Instant::now())
+            };
+            (
+                top + turn * std::f32::consts::TAU,
+                0.25,
+                theme.colors.text_secondary,
+            )
+        }
+    };
+    if sweep > 0.0 {
+        let arc = Path::new(|b| {
+            b.arc(Arc {
+                center,
+                radius: r,
+                start_angle: Radians(from),
+                end_angle: Radians(from + sweep * std::f32::consts::TAU),
+            })
+        });
+        frame.stroke(&arc, stroke(color));
+    }
+    let geometry = frame.into_geometry();
+    renderer.with_translation(Vector::new(bounds.x, bounds.y), |r| {
+        r.draw_geometry(geometry);
+    });
+}
+
+/// Where the turning quarter is, 0..1 of a turn, one clock for all.
+fn spin(now: Instant) -> f32 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let epoch = *EPOCH.get_or_init(|| now);
+    let period = tokens::motion::SPIN.as_secs_f32();
+    (now.saturating_duration_since(epoch).as_secs_f32() % period) / period
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,11 +367,17 @@ mod tests {
     #[test]
     fn the_most_pressing_activity_is_shown() {
         use Activity::*;
-        assert_eq!(Activity::first([Running, Done, NewOutput]), Some(Done));
-        assert_eq!(Activity::first([Rang, Failed(2), Running]), Some(Failed(2)));
+        assert_eq!(
+            Activity::first([Running(None), Done, NewOutput]),
+            Some(Done)
+        );
+        assert_eq!(
+            Activity::first([Rang, Failed(2), Running(None)]),
+            Some(Failed(2))
+        );
         assert_eq!(Activity::first([Failed(1), Waiting]), Some(Waiting));
         assert_eq!(Activity::first([]), None);
-        let order = [Waiting, Failed(1), Rang, Done, NewOutput, Running];
+        let order = [Waiting, Failed(1), Rang, Done, NewOutput, Running(None)];
         assert!(order.windows(2).all(|w| w[0].rank() < w[1].rank()));
     }
 
@@ -313,6 +386,25 @@ mod tests {
         assert_eq!(Activity::Failed(2).words(), "Failed (exit 2)");
         assert_eq!(Activity::Waiting.words(), "Waiting for you");
         assert_eq!(Activity::Rang.words(), "Rang the bell");
+    }
+
+    #[test]
+    fn a_running_command_says_its_progress() {
+        use super::super::Progress;
+        assert_eq!(Activity::Running(None).words(), "Running");
+        assert_eq!(Activity::Running(Some(Progress::Busy)).words(), "Running");
+        assert_eq!(
+            Activity::Running(Some(Progress::Value(64))).words(),
+            "Running · 64 %"
+        );
+        assert_eq!(
+            Activity::Running(Some(Progress::Paused(20))).words(),
+            "Paused at 20 %"
+        );
+        assert_eq!(
+            Activity::Running(Some(Progress::Error(Some(80)))).words(),
+            "Failed at 80 %"
+        );
     }
 
     #[test]
