@@ -52,6 +52,37 @@ pub struct Host {
     /// Settings, kind by kind).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
+    /// Whether programs here may put text on the clipboard (OSC 52).
+    #[serde(default, skip_serializing_if = "CopyPolicy::is_ask")]
+    pub copy: CopyPolicy,
+}
+
+/// Whether programs on a host may put text on the clipboard. They can
+/// never read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CopyPolicy {
+    /// Each time, with a glimpse of the text.
+    #[default]
+    Ask,
+    Allow,
+    Never,
+}
+
+impl CopyPolicy {
+    pub const ALL: [CopyPolicy; 3] = [CopyPolicy::Ask, CopyPolicy::Allow, CopyPolicy::Never];
+
+    fn is_ask(&self) -> bool {
+        *self == CopyPolicy::Ask
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CopyPolicy::Ask => "Ask",
+            CopyPolicy::Allow => "Allow",
+            CopyPolicy::Never => "Never",
+        }
+    }
 }
 
 /// The group whose hosts ask before every run unless told otherwise.
@@ -94,6 +125,7 @@ impl Host {
             plain_shell: false,
             reconnect: None,
             notify: None,
+            copy: CopyPolicy::Ask,
         }
     }
 

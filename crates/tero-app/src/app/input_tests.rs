@@ -2575,4 +2575,89 @@ mod watching {
         prints(&mut f, a, "\x1b]9;Backup finished\x07");
         assert!(notified(&mut f, a));
     }
+
+    mod copying {
+        use super::*;
+        use crate::app::CopyAnswer;
+        use tero_core::model::CopyPolicy;
+
+        /// "hello\nworld", as a program sends it.
+        const COPY: &str = "\x1b]52;c;aGVsbG8Kd29ybGQ=\x07";
+
+        fn asked(f: &Fixture, s: SessionId) -> Option<String> {
+            f.app.sessions.iter().find(|x| x.id == s)?.copy_ask.clone()
+        }
+
+        fn toasts(f: &Fixture) -> Vec<String> {
+            f.app.toasts.iter().map(|t| t.title.clone()).collect()
+        }
+
+        #[test]
+        fn a_program_asks_and_the_answer_decides() {
+            let (mut f, _, (_, b)) = two_tabs("copy-ask");
+            prints(&mut f, b, COPY);
+            assert_eq!(asked(&f, b).as_deref(), Some("hello\nworld"));
+            // A newer request takes the place of the older.
+            prints(&mut f, b, "\x1b]52;c;bmV3\x07");
+            assert_eq!(asked(&f, b).as_deref(), Some("new"));
+            f.send(vec![Message::CopyAnswer(b, CopyAnswer::Refuse)]);
+            assert_eq!(asked(&f, b), None);
+            assert!(toasts(&f).is_empty(), "nothing copied");
+            prints(&mut f, b, COPY);
+            f.send(vec![Message::CopyAnswer(b, CopyAnswer::Allow)]);
+            assert_eq!(asked(&f, b), None);
+            assert!(toasts(&f).iter().any(|t| t.starts_with("Copied from")));
+        }
+
+        #[test]
+        fn the_question_goes_when_the_session_ends() {
+            let (mut f, _, (_, b)) = two_tabs("copy-ends");
+            prints(&mut f, b, COPY);
+            f.send(vec![Message::Session(
+                b,
+                SessionMessage::Shell(
+                    0,
+                    ShellEvent::Ended(tero_core::shell::Ending::ChannelClosed),
+                ),
+            )]);
+            assert_eq!(asked(&f, b), None);
+        }
+
+        #[test]
+        fn more_than_a_megabyte_is_refused_with_a_word() {
+            let (mut f, _, (_, b)) = two_tabs("copy-big");
+            let big = format!(
+                "\x1b]52;c;{}\x07",
+                "QUFB".repeat(tero_term::COPY_MAX / 3 + 1)
+            );
+            prints(&mut f, b, &big);
+            assert_eq!(asked(&f, b), None);
+            assert_eq!(toasts(&f), ["Copy refused"]);
+        }
+
+        #[test]
+        fn always_allow_sets_the_host_and_never_refuses_without_asking() {
+            let mut f = fixture("copy-host");
+            let host = tero_core::Host::new("web-1", "10.0.0.1", "deploy");
+            let h = host.id;
+            f.app.safe.hosts.push(host);
+            let s = f.app.new_session(Some(h)).expect("session");
+            if let Some(x) = f.app.session_mut(s) {
+                x.status = crate::session::Status::Connected;
+            }
+            prints(&mut f, s, COPY);
+            f.send(vec![Message::CopyAnswer(s, CopyAnswer::AlwaysAllow)]);
+            assert_eq!(f.app.safe.host(h).map(|x| x.copy), Some(CopyPolicy::Allow));
+            // Allowed: copied without a question.
+            prints(&mut f, s, COPY);
+            assert_eq!(asked(&f, s), None);
+            assert_eq!(toasts(&f).len(), 2);
+            if let Some(x) = f.app.safe.hosts.iter_mut().find(|x| x.id == h) {
+                x.copy = CopyPolicy::Never;
+            }
+            prints(&mut f, s, COPY);
+            assert_eq!(asked(&f, s), None);
+            assert_eq!(toasts(&f).len(), 2, "refused without a word");
+        }
+    }
 }

@@ -8,7 +8,7 @@ use iced::{Length, alignment};
 use std::fmt;
 use tero_ai::AiPolicy;
 use tero_core::appearance::{LookOverride, TerminalLook};
-use tero_core::model::asks_in;
+use tero_core::model::{CopyPolicy, asks_in};
 use tero_core::{Auth, Host, Safe};
 use tero_ui::components::{
     Button, SidePane, TextField, TileSize, add_tags, form_section, form_setting, inline_field,
@@ -62,6 +62,8 @@ pub struct Form {
     pub reconnect: Option<bool>,
     /// See [`Host::notify`].
     pub notify: Option<bool>,
+    /// See [`Host::copy`].
+    pub copy: CopyPolicy,
     pub id: Option<Uuid>,
     pub label: String,
     pub hostname: String,
@@ -108,6 +110,8 @@ pub enum Message {
         on: bool,
         by_default: bool,
     },
+    /// Whether programs here may put text on the clipboard.
+    Copy(CopyPolicy),
     /// Whether its sessions raise notifications, and what Settings says.
     Notify {
         on: bool,
@@ -156,6 +160,7 @@ impl Form {
             plain_shell: false,
             reconnect: None,
             notify: None,
+            copy: CopyPolicy::Ask,
             id: None,
             label: String::new(),
             hostname: String::new(),
@@ -200,6 +205,7 @@ impl Form {
             plain_shell: h.plain_shell,
             reconnect: h.reconnect,
             notify: h.notify,
+            copy: h.copy,
         }
     }
 
@@ -252,6 +258,7 @@ impl Form {
         host.plain_shell = self.plain_shell;
         host.reconnect = self.reconnect;
         host.notify = self.notify;
+        host.copy = self.copy;
         Ok(host)
     }
 }
@@ -306,6 +313,7 @@ pub fn update(form: &mut Form, msg: Message) -> Action {
         // Settings change.
         Message::Reconnect { on, by_default } => form.reconnect = (on != by_default).then_some(on),
         Message::Notify { on, by_default } => form.notify = (on != by_default).then_some(on),
+        Message::Copy(p) => form.copy = p,
         Message::Look(edit) => {
             // A word added leaves the field empty for the next.
             if matches!(edit, LookEdit::Highlights(_)) {
@@ -563,6 +571,15 @@ fn connection<'a>(form: &'a Form, safe: &'a Safe, defaults: Defaults) -> Element
                         by_default: defaults.reconnects,
                     }
                 }),
+            ),
+            form_setting(
+                "Copy from programs",
+                Some("Programs here may put text on your clipboard. They can never read it."),
+                segmented(
+                    &CopyPolicy::ALL.map(|p| (p, p.label())),
+                    form.copy,
+                    Message::Copy,
+                ),
             ),
             form_setting(
                 "Notifications",

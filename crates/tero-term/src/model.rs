@@ -4,6 +4,7 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::ClipboardType;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use std::sync::{Arc, Mutex};
@@ -54,7 +55,14 @@ pub enum Output {
     Ended,
     /// A program asks for a notification.
     Notify { title: Option<String>, body: String },
+    /// A program asks to put this text on the clipboard (OSC 52).
+    Copy(String),
+    /// A program asked to copy more than [`COPY_MAX`] bytes.
+    CopyTooBig,
 }
+
+/// The most a program may copy at once: 1 MB.
+pub const COPY_MAX: usize = 1024 * 1024;
 
 /// How a selection grows from where the pointer went down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +135,9 @@ impl Options {
                 shape,
                 blinking: false,
             },
+            // Programs may ask to copy (the app decides); never to read
+            // the clipboard.
+            osc52: alacritty_terminal::term::Osc52::OnlyCopy,
             ..Config::default()
         }
     }
@@ -281,6 +292,13 @@ impl Terminal {
                 Event::Title(t) => Some(Output::Title(t)),
                 Event::ResetTitle => Some(Output::Title(String::new())),
                 Event::Bell => Some(Output::Bell),
+                Event::ClipboardStore(ClipboardType::Clipboard, text) => {
+                    Some(if text.len() > COPY_MAX {
+                        Output::CopyTooBig
+                    } else {
+                        Output::Copy(text)
+                    })
+                }
                 _ => None,
             })
             .collect()
@@ -530,6 +548,18 @@ mod tests {
             scrollback: 100,
             ..Options::default()
         }
+    }
+
+    #[test]
+    fn programs_may_ask_to_copy_but_never_to_read_the_clipboard() {
+        let mut t = Terminal::new(20, 5, small());
+        assert_eq!(
+            t.feed(b"\x1b]52;c;aGVsbG8Kd29ybGQ=\x07"),
+            [Output::Copy("hello\nworld".into())]
+        );
+        assert!(t.feed(b"\x1b]52;c;?\x07").is_empty(), "a read is refused");
+        let big = format!("\x1b]52;c;{}\x07", "QUFB".repeat(COPY_MAX / 3 + 1));
+        assert_eq!(t.feed(big.as_bytes()), [Output::CopyTooBig]);
     }
 
     #[test]

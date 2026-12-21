@@ -53,6 +53,7 @@ impl App {
             Message::Away(msg) => return self.on_away(msg),
             Message::WindowFocus(on) => return self.window_focus(on),
             Message::Quiet => self.look_for_questions(),
+            Message::CopyAnswer(id, a) => return self.copy_answered(id, a),
             Message::NotificationClicked(id) => return self.notification_clicked(id),
             Message::NotifyPermission(p) => self.preferences.notify = Some(p),
             Message::Sftp(msg) => return self.on_sftp(msg),

@@ -137,6 +137,10 @@ pub enum Happened {
     Bell,
     /// A program asks for a notification.
     Notify { title: Option<String>, body: String },
+    /// A program asks to put text on the clipboard.
+    Copy(String),
+    /// A program asked to copy more than Tero takes.
+    CopyTooBig,
 }
 
 /// A text-size change for one session.
@@ -223,6 +227,8 @@ pub struct Session {
     pub command_started: Option<Instant>,
     /// The pace of its notifications.
     pub notify_gate: crate::notify::Gate,
+    /// Text a program asked to copy, waiting for your answer.
+    pub copy_ask: Option<String>,
 }
 
 impl Session {
@@ -264,6 +270,7 @@ impl Session {
             last_output: Instant::now(),
             command_started: None,
             notify_gate: crate::notify::Gate::default(),
+            copy_ask: None,
         }
     }
 
@@ -316,6 +323,7 @@ impl Session {
     /// The connection was lost at `at`: tries begin, the terminal stays.
     pub fn go_away(&mut self, lost: Lost, at: Instant) {
         self.link = None;
+        self.copy_ask = None;
         self.terminal.clear_progress();
         self.status = Status::Away(Away::new(lost, at));
     }
@@ -362,6 +370,8 @@ impl Session {
                 Output::Notify { title, body } => {
                     self.happened.push(Happened::Notify { title, body })
                 }
+                Output::Copy(text) => self.happened.push(Happened::Copy(text)),
+                Output::CopyTooBig => self.happened.push(Happened::CopyTooBig),
                 Output::Started => self.happened.push(Happened::Started),
                 Output::Ended => self.happened.push(Happened::Ended),
             }
@@ -461,6 +471,7 @@ impl Session {
                 self.reported(reported);
             }
             Message::Shell(_, ShellEvent::Ended(ending)) => {
+                self.copy_ask = None;
                 self.status = Status::Closed(ending);
                 self.link = None;
             }

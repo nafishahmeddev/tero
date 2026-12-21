@@ -1,7 +1,7 @@
 //! Session tabs: each tab is a workspace of one or more split panes.
 use super::connecting;
 use crate::app::AwayMessage;
-use crate::app::{AiMessage, LOCAL_LABEL, MenuFor, Message, SplitTo};
+use crate::app::{AiMessage, CopyAnswer, LOCAL_LABEL, MenuFor, Message, SplitTo};
 use crate::assist::{self, Use};
 use crate::keymap::{self, Action, Platform};
 use crate::look;
@@ -24,10 +24,11 @@ use tero_ui::components::{
     ANEW_KEYS, Activity, Button, ChallengeCard, ChromeTab, FindBar, Hop, HostKeyCard, ListRow,
     MenuEntry, MenuItem, PaneChoice, PanelTab, Presence, SecretCard, Size, StepState, Stop,
     TextField, TileSize, button_row, centered_scroll, challenge_card, check, chrome_toggle,
-    chrome_unavailable, code_block, empty_state, field_row, field_rows, form_card, host_key_card,
-    pane_frame, pane_header, pane_switcher, panel_disclosure, panel_section, panel_title,
-    progress_line, quiet_tile, rail_color, route, route_line, scroll, search_field, secret_card,
-    session_bar, session_divider, side_panel, status, steps, tile, tip, typography,
+    chrome_unavailable, code_block, empty_state, field_row, field_rows, form_card, glimpse,
+    host_key_card, pane_frame, pane_header, pane_switcher, panel_disclosure, panel_section,
+    panel_title, progress_line, quiet_tile, rail_color, route, route_line, scroll, search_field,
+    secret_card, session_bar, session_divider, session_question, side_panel, status, steps, tile,
+    tip, typography,
 };
 use tero_ui::drag::{self, Zone, Zones};
 use tero_ui::style::{button::Class as Btn, container::Class as Box_, text::Class as TextClass};
@@ -519,17 +520,24 @@ fn pane_body<'a>(
             let asked = cx.asking.filter(|a| a.session == id);
             // A question a try waits on, other than a password (which the
             // foot asks), stands over the terminal.
-            let over = asked
+            let try_question = asked
                 .filter(|a| !matches!(a.question, Question::Secret { .. }))
                 .filter(|_| s.is_away())
-                .map(|a| {
-                    container(question(a.question))
-                        .padding(tokens::space::MD)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_x(alignment::Horizontal::Right)
-                        .align_y(alignment::Vertical::Bottom)
-                });
+                .map(|a| question(a.question));
+            // A program asking to copy, while its shell is live.
+            let copy = s
+                .copy_ask
+                .as_deref()
+                .filter(|_| s.status == Status::Connected)
+                .map(|text| copy_question(s, text));
+            let over = try_question.or(copy).map(|q| {
+                container(q)
+                    .padding(tokens::space::MD)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(alignment::Horizontal::Right)
+                    .align_y(alignment::Vertical::Bottom)
+            });
             // A program's progress runs along the pane's top.
             let line = s.terminal.progress().map(|p| {
                 container(progress_line(crate::activity::progress(p)))
@@ -553,6 +561,46 @@ fn pane_body<'a>(
         Status::Failed(err) => connect_view(s, cx, framed, Some(err)),
     }
 }
+
+/// A program in `s` asks to copy `text`: how much, a glimpse of it, and
+/// your answers. "Always allow" only where there is a host to keep it.
+fn copy_question<'a>(s: &Session, text: &str) -> Element<'a, Message> {
+    let id = s.id;
+    let answer = move |a| Message::CopyAnswer(id, a);
+    let mut answers = vec![
+        Button::primary("Allow")
+            .size(Size::Md)
+            .on_press(answer(CopyAnswer::Allow))
+            .into(),
+    ];
+    if s.host.is_some() {
+        answers.push(
+            Button::secondary("Always allow for this host")
+                .size(Size::Md)
+                .on_press(answer(CopyAnswer::AlwaysAllow))
+                .into(),
+        );
+    }
+    answers.push(
+        Button::ghost("Don't allow")
+            .size(Size::Md)
+            .on_press(answer(CopyAnswer::Refuse))
+            .into(),
+    );
+    session_question(
+        format!(
+            "{} wants to copy {} to your clipboard.",
+            s.label,
+            tero_ui::format::bytes(text.len() as u64)
+        ),
+        Some(glimpse(text, COPY_GLIMPSE_LINES, COPY_GLIMPSE_WIDTH)),
+        answers,
+    )
+}
+
+/// How much of what a program would copy the question shows.
+const COPY_GLIMPSE_LINES: usize = 3;
+const COPY_GLIMPSE_WIDTH: usize = 48;
 
 /// The way to `s`'s server, small, each hop as `hops` says (this
 /// computer first).

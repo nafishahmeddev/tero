@@ -581,9 +581,11 @@ impl App {
         let copy_on_select = self.settings.terminal.copy_on_select;
         if let Some(s) = self.session_mut(id) {
             let follow = s.apply(msg).map(move |m| Message::Session(id, m));
-            if output {
-                self.noted_output(id);
-            }
+            let copied = if output {
+                self.noted_output(id)
+            } else {
+                Task::none()
+            };
             let Some(s) = self.session_mut(id) else {
                 return Task::batch([task, follow]);
             };
@@ -596,7 +598,7 @@ impl App {
             } else {
                 Task::none()
             };
-            return Task::batch([task, follow, copy, self.after_shell(id), asking]);
+            return Task::batch([task, follow, copy, copied, self.after_shell(id), asking]);
         }
         task
     }

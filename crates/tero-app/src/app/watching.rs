@@ -42,17 +42,19 @@ impl App {
                 .is_some_and(|w| w.sessions().any(|s| s == id))
     }
 
-    /// Session `id` sent output, and may have rung or ended a command.
-    pub(super) fn noted_output(&mut self, id: SessionId) {
+    /// Session `id` sent output, and may have rung or ended a command,
+    /// or a program in it asked to copy.
+    pub(super) fn noted_output(&mut self, id: SessionId) -> Task<Message> {
         let in_sight = self.in_sight(id);
         let Some(s) = self.session_mut(id) else {
-            return;
+            return Task::none();
         };
         let now = Instant::now();
         s.last_output = now;
         s.marks.output(in_sight);
         let tab = s.label.clone();
         let mut notices = Vec::new();
+        let (mut copies, mut too_big) = (Vec::new(), false);
         for h in &s.happened {
             match h {
                 Happened::Bell => {
@@ -74,6 +76,8 @@ impl App {
                 Happened::Notify { title, body } => {
                     notices.push(notify::program(&tab, title.as_deref(), body));
                 }
+                Happened::Copy(text) => copies.push(text.clone()),
+                Happened::CopyTooBig => too_big = true,
             }
         }
         if !in_sight {
@@ -81,6 +85,14 @@ impl App {
                 self.raise(id, n);
             }
         }
+        if too_big {
+            self.copy_too_big(id);
+        }
+        let copied: Vec<Task<Message>> = copies
+            .into_iter()
+            .map(|text| self.copy_asked(id, text))
+            .collect();
+        Task::batch(copied)
     }
 
     /// Raise `n` for session `id`, if Settings and its host want it and

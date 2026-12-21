@@ -23,6 +23,6 @@ mod view;
 pub use blocks::{BlockId, Rail};
 pub use highlight::Highlights;
 pub use marks::{Progress, Prompt, Ran};
-pub use model::{Cursor, Options, Output, Select, SelectKind, Terminal};
+pub use model::{COPY_MAX, Cursor, Options, Output, Select, SelectKind, Terminal};
 pub use prompt::PromptLine;
 pub use view::TerminalView;

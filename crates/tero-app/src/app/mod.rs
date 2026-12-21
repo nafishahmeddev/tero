@@ -12,6 +12,7 @@
 //! * `shortcuts`: app-wide keys.
 //! * `view`: the window.
 mod ai;
+mod copying;
 mod library;
 mod log_book;
 mod onboarding;
@@ -32,6 +33,7 @@ pub use ai::{
     KeyState as AiKey, Message as AiMessage, OnAnswer, OnQuestion, Target as AiTarget,
     Test as AiTest, target as ai_target,
 };
+pub use copying::CopyAnswer;
 pub use reconnect::AwayMessage;
 pub use workspaces::{Rename, WorkspaceMessage};
 
@@ -142,6 +144,8 @@ pub enum Message {
     WindowFocus(bool),
     /// Look whether a quiet running command is asking something.
     Quiet,
+    /// Your answer to a program's request to copy.
+    CopyAnswer(SessionId, copying::CopyAnswer),
     /// A notification about this session was clicked.
     NotificationClicked(SessionId),
     /// Whether the system lets Tero show notifications.
