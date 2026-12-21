@@ -61,8 +61,8 @@ fn hairline<'a, M: 'a>() -> Element<'a, M> {
 
 /// The start of what a program would copy, for [`session_question`]:
 /// its first `lines` lines that have words, each cut at `width`
-/// characters with "…", then "N more lines" when there are more.
-pub fn glimpse(text: &str, lines: usize, width: usize) -> String {
+/// characters with "…", and how many lines follow them.
+pub fn glimpse(text: &str, lines: usize, width: usize) -> (String, usize) {
     let all: Vec<&str> = text
         .lines()
         .map(str::trim_end)
@@ -70,9 +70,9 @@ pub fn glimpse(text: &str, lines: usize, width: usize) -> String {
         .collect();
     let all: Vec<&str> = match all.iter().rposition(|l| !l.trim().is_empty()) {
         Some(last) => all[..=last].to_vec(),
-        None => return String::new(),
+        None => return (String::new(), 0),
     };
-    let mut out: Vec<String> = all
+    let out: Vec<String> = all
         .iter()
         .take(lines)
         .map(|l| {
@@ -83,12 +83,7 @@ pub fn glimpse(text: &str, lines: usize, width: usize) -> String {
             cut
         })
         .collect();
-    match all.len().saturating_sub(lines) {
-        0 => {}
-        1 => out.push("1 more line".into()),
-        n => out.push(format!("{n} more lines")),
-    }
-    out.join("\n")
+    (out.join("\n"), all.len().saturating_sub(lines))
 }
 
 /// The line between output from before a reconnect and after it.
@@ -106,13 +101,23 @@ pub fn session_divider<'a, M: 'a>(words: impl Into<String>) -> Element<'a, M> {
 /// and wraps them past that.
 pub fn session_question<'a, M: 'a>(
     words: impl Into<String>,
-    glimpse: Option<String>,
+    glimpse: Option<(String, usize)>,
     answers: Vec<Element<'a, M>>,
 ) -> Element<'a, M> {
     let mut body = column![typography::body(words.into())].spacing(tokens::space::MD);
-    if let Some(g) = glimpse {
+    if let Some((g, more)) = glimpse {
+        // The text in the terminal's type; how much more follows is
+        // Tero's own words, under it in the UI type, so it never reads as
+        // a line of the text.
+        let mut strip = column![typography::mono_small(g).class(TextClass::Secondary)]
+            .spacing(tokens::space::XS);
+        match more {
+            0 => {}
+            1 => strip = strip.push(typography::small("and 1 more line")),
+            n => strip = strip.push(typography::small(format!("and {n} more lines"))),
+        }
         body = body.push(
-            container(typography::mono_small(g).class(TextClass::Secondary))
+            container(strip)
                 .padding(tokens::inset::GLIMPSE)
                 .width(Length::Fill)
                 .class(Class::Sunken),
@@ -141,14 +146,11 @@ mod tests {
         let text = "\n  \nserver {\n  listen 443;\n  root /srv;\n}\n\n";
         assert_eq!(
             glimpse(text, 3, 60),
-            "server {\n  listen 443;\n  root /srv;\n1 more line"
+            ("server {\n  listen 443;\n  root /srv;".into(), 1)
         );
-        assert_eq!(
-            glimpse(text, 2, 60),
-            "server {\n  listen 443;\n2 more lines"
-        );
-        assert_eq!(glimpse("one line", 3, 60), "one line");
-        assert_eq!(glimpse("abcdef", 3, 3), "abc…");
-        assert_eq!(glimpse("   \n", 3, 60), "");
+        assert_eq!(glimpse(text, 2, 60), ("server {\n  listen 443;".into(), 2));
+        assert_eq!(glimpse("one line", 3, 60), ("one line".into(), 0));
+        assert_eq!(glimpse("abcdef", 3, 3), ("abc…".into(), 0));
+        assert_eq!(glimpse("   \n", 3, 60), (String::new(), 0));
     }
 }

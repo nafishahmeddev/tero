@@ -314,7 +314,7 @@ clipboard.
 
 | Host setting | What happens |
 | --- | --- |
-| Ask (default) | A card over the foot of the pane: "web-1 wants to copy 2.1 KB to your clipboard.", then a glimpse of the text in the terminal's type (its first 3 lines with words, each cut at 48 characters, then "5 more lines"), then Allow · Always allow for this host · Don't allow |
+| Ask (default) | A card over the foot of the pane: "web-1 wants to copy 2.1 KB to your clipboard.", then a glimpse of the text in the terminal's type (its first 3 lines with words, each cut at 48 characters), and under them, in the UI's type so it never reads as part of the text, "and 5 more lines", then Allow · Always allow for this host · Don't allow |
 | Allow | Copied, and a toast says "Copied from web-1" |
 | Never | Refused without asking |
 
