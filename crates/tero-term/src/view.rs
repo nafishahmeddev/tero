@@ -283,6 +283,9 @@ struct State {
     /// keyboard. Only then does it repeat here.
     pressed_here: bool,
     modifiers: keyboard::Modifiers,
+    /// Keys this terminal sent a press of and that are still down: only
+    /// their releases are sent.
+    down: Vec<keyboard::key::Physical>,
     /// The link shown under the pointer while ⌘ is held.
     hovered: Option<Link>,
 }
@@ -488,16 +491,20 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                 }
             }
             Event::Window(window::Event::Unfocused) => {
-                // ⌘ may be let go in another app: forget it here.
+                // ⌘ may be let go in another app: forget it here, and keys
+                // let go there never report a release.
                 state.modifiers = keyboard::Modifiers::default();
+                state.down.clear();
                 self.hover(state, layout, cell, inside, shell);
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
+                modified_key,
+                physical_key,
+                location,
                 modifiers,
                 text,
                 repeat,
-                ..
             }) => {
                 // A key held since before the keyboard came here (Return
                 // on a button that put a command at the prompt) is not
@@ -523,13 +530,50 @@ impl<M> Widget<M, Theme, Renderer> for TerminalView<'_, M> {
                     shell.capture_event();
                     return;
                 }
-                if let Some(bytes) = input::encode(
+                let e = input::KeyEvent {
                     key,
-                    *modifiers,
-                    text.as_deref(),
-                    self.terminal.mode(),
-                    self.alt_is_meta,
-                ) {
+                    shifted: modified_key,
+                    location: *location,
+                    modifiers: *modifiers,
+                    text: text.as_deref(),
+                    kind: if *repeat {
+                        input::Kind::Repeat
+                    } else {
+                        input::Kind::Press
+                    },
+                };
+                if let Some(bytes) = input::encode(&e, self.terminal.mode(), self.alt_is_meta) {
+                    if !state.down.contains(physical_key) {
+                        state.down.push(*physical_key);
+                    }
+                    shell.publish((self.on_input)(bytes));
+                    shell.capture_event();
+                }
+            }
+            // A release, for a program that asked for them, of a key this
+            // terminal sent: never one the app took.
+            Event::Keyboard(keyboard::Event::KeyReleased {
+                key,
+                modified_key,
+                physical_key,
+                location,
+                modifiers,
+            }) => {
+                let Some(at) = state.down.iter().position(|k| k == physical_key) else {
+                    return;
+                };
+                state.down.swap_remove(at);
+                let e = input::KeyEvent {
+                    key,
+                    shifted: modified_key,
+                    location: *location,
+                    modifiers: *modifiers,
+                    text: None,
+                    kind: input::Kind::Release,
+                };
+                if self.focused
+                    && let Some(bytes) = input::encode(&e, self.terminal.mode(), self.alt_is_meta)
+                {
                     shell.publish((self.on_input)(bytes));
                     shell.capture_event();
                 }

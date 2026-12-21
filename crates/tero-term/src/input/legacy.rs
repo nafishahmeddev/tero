@@ -1,4 +1,5 @@
-//! Translate iced keyboard input into the byte sequences a terminal expects.
+//! Keys as terminals have always sent them: what every program
+//! understands, and what Tero sends until a program asks for more.
 use alacritty_terminal::term::TermMode;
 use iced::keyboard::{Key, Modifiers, key::Named};
 

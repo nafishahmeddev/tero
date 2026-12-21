@@ -138,6 +138,8 @@ impl Options {
             // Programs may ask to copy (the app decides); never to read
             // the clipboard.
             osc52: alacritty_terminal::term::Osc52::OnlyCopy,
+            // Programs may turn on the progressive keyboard protocol.
+            kitty_keyboard: true,
             ..Config::default()
         }
     }
@@ -651,6 +653,22 @@ mod tests {
             t.link_at(6, 1).map(|l| l.target),
             Some(crate::Target::Path("/srv/app/src/main.rs".into()))
         );
+    }
+
+    #[test]
+    fn programs_push_query_and_pop_the_keyboard_protocol() {
+        let mut t = Terminal::new(20, 3, small());
+        let flags = |t: &Terminal| (t.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL).bits();
+        t.feed(b"\x1b[>1u");
+        assert_eq!(flags(&t), TermMode::DISAMBIGUATE_ESC_CODES.bits());
+        let out = t.feed(b"\x1b[?u");
+        assert!(out.contains(&Output::Write(b"\x1b[?1u".to_vec())));
+        t.feed(b"\x1b[>11u");
+        assert!(t.mode().contains(TermMode::REPORT_ALL_KEYS_AS_ESC));
+        t.feed(b"\x1b[<u");
+        assert_eq!(flags(&t), TermMode::DISAMBIGUATE_ESC_CODES.bits());
+        t.feed(b"\x1b[<u");
+        assert_eq!(flags(&t), 0, "back to the old keys");
     }
 
     #[test]

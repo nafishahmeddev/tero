@@ -443,6 +443,64 @@ fn a_terminal_types_plain_keys_and_leaves_shortcuts_to_the_window() {
 }
 
 #[test]
+fn with_the_keyboard_protocol_on_shortcuts_stay_the_windows() {
+    let Some(mut canvas) = Canvas::new() else {
+        return;
+    };
+    let mut scene = canvas.scene(WINDOW);
+    let mut f = fixture("protocol");
+    let s = live(&mut f);
+    // A program asks for every key, with releases.
+    if let Some(x) = f.app.session_mut(s) {
+        x.terminal.feed(b"\x1b[>11u");
+    }
+    let typed = |sent: &[Message]| -> Vec<Vec<u8>> {
+        sent.iter()
+            .filter_map(|m| match m {
+                Message::Session(id, crate::session::Message::Input(b)) if *id == s => {
+                    Some(b.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let physical = |c: keyboard::key::Code| keyboard::key::Physical::Code(c);
+    let event = |key: &str, m: Modifiers, code, pressed: bool| {
+        let key = Key::Character(key.into());
+        iced::Event::Keyboard(if pressed {
+            keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: physical(code),
+                location: Location::Standard,
+                modifiers: m,
+                text: None,
+                repeat: false,
+            }
+        } else {
+            keyboard::Event::KeyReleased {
+                modified_key: key.clone(),
+                key,
+                physical_key: physical(code),
+                location: Location::Standard,
+                modifiers: m,
+            }
+        })
+    };
+    use keyboard::key::Code;
+    let mut send = |e| scene.event(f.app.view(), e, Point::ORIGIN);
+    // A plain key: its press and its release, as codes.
+    let sent = send(event("k", Modifiers::empty(), Code::KeyK, true));
+    assert_eq!(typed(&sent), [b"\x1b[107u".to_vec()]);
+    let sent = send(event("k", Modifiers::empty(), Code::KeyK, false));
+    assert_eq!(typed(&sent), [b"\x1b[107;1:3u".to_vec()]);
+    // Clear is Tero's: neither its press nor its release is typed.
+    let clear = held("Clear scrollback");
+    assert!(typed(&send(event("k", clear, Code::KeyK, true))).is_empty());
+    assert!(typed(&send(event("k", clear, Code::KeyK, false))).is_empty());
+}
+
+#[test]
 fn clear_find_and_zoom_act_on_the_terminal_with_the_keyboard() {
     fn session(f: &Fixture, s: SessionId) -> &crate::session::Session {
         f.app.sessions.iter().find(|x| x.id == s).expect("session")
