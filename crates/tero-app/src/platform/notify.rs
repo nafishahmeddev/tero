@@ -9,6 +9,14 @@ use tokio::sync::mpsc;
 
 /// Whether notifications may be shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "only macOS's notification centre answers these; elsewhere \
+                  Tero has no notifications yet"
+    )
+)]
 pub enum Permission {
     /// Asked the first time one is shown.
     NotAsked,
@@ -39,7 +47,9 @@ fn identifier(session: SessionId) -> String {
     format!("tero-session-{session}")
 }
 
-/// The session a notification's identifier names.
+/// The session a notification's identifier names: read back when a
+/// notification is clicked, which only macOS reports yet.
+#[cfg(any(target_os = "macos", test))]
 fn session_of(identifier: &str) -> Option<SessionId> {
     identifier.strip_prefix("tero-session-")?.parse().ok()
 }
